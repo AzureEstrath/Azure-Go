@@ -1,11 +1,15 @@
 # Azure · 桌宠围棋助手
 
 > **桌宠是主程序，围棋是它打开的独立窗口。**
-> 同一套 Azure 人格、情绪、时间线与记忆，在桌宠、围棋窗口和重启后的下一次见面之间保持连续。
+> 每位助手各有自己的人格、情绪、时间线与记忆，在桌宠、围棋窗口和重启后的下一次见面之间保持连续。
 
-**版本：v4.7.0（Release）**
+**版本：v6.0.5（API 版 + 本地版）**
 
-> 完整项目地图与每个文件的作用：[PROJECT_FULL.md](PROJECT_FULL.md)。
+> 结构地图与跨文件调用关系：[docs/PROJECT_MAP.md](docs/PROJECT_MAP.md)；
+> 技术栈与升级学习路径：[docs/LEARNING_AND_UPGRADE.md](docs/LEARNING_AND_UPGRADE.md)；
+> API 版配置与切换：[docs/API_MODE.md](docs/API_MODE.md)；
+> **全项目实现方法清单（含创新标注与相关逻辑）**：[docs/IMPLEMENTATION_METHODS.md](docs/IMPLEMENTATION_METHODS.md)。
+> 完整项目清单（较长，偏历史）：[PROJECT_FULL.md](PROJECT_FULL.md)。
 
 Azure 是一个本地优先的桌面 AI 助手：她可以待在桌面上陪你说话、看你在忙什么，也可以打开一盘围棋和你下棋。她不是“围棋程序里的桌宠模式”，而是一个有自己的时间、精力、心情与记忆的桌面角色。
 
@@ -36,9 +40,134 @@ Azure 是一个本地优先的桌面 AI 助手：她可以待在桌面上陪你�
 - 桌面端为**圆形头像**（PNG 贴图 + 圆形遮罩，不拉伸变形）。
 - 尺寸四档：**120 / 160 / 200 / 240 px**，右键菜单即时调整并持久化。
 - 透明、无边框、置顶小窗；悬浮球式拖动，跟手并带轻微惯性。
-- 右键菜单：聊天、围棋陪练、大小、退出桌宠。
+- 右键菜单：聊天、资料与日程、陪伴、围棋陪练 / 深海科考、大小、退出桌宠。
 - 聊天面板输入；Azure 的回复只进面板，不在桌面冒泡。
 - 桌宠启动时会自动拉起本地服务链（LLM / TTS / KataGo / 后端）。
+
+### 好感、吃醋与陪伴（v6.0.0）
+
+- 好感是**规则层慢变量**（基线 0.35、72 小时半衰）：聊天、被夸、桌游、陪伴都会小幅累积；
+  高好感时语气更亲近，允许轻轻撒娇或吃醋；吃醋只影响情绪，**不扣好感**。
+- 「资料与日程」改成**航次手账**：今日摘要 + 好感纸尺、潮汐式月历、航海日志周表、
+  撕纸式 agenda；三位助手各有对应色调（Azure 青蓝 / Bordeaux 暗金 / Snowink 雨青），
+  240×280 窄窗自动收起封面，功能与数据契约不变。
+- 右键勾「陪伴」后，桌宠以 45~140 秒的节奏快速看一眼屏幕（更快 OCR / VLM，OCR 够用就跳过
+  VLM）；遇到不认识的游戏 / 应用先像朋友一样问一句「这游戏怎么玩，教我两招？」，
+  后台问询并记住答案，下次同一窗口就能接上；聊天 / 支付 / 账号类窗口照旧不猜内容。
+
+### 多助手（v4.8.0，v5.0.9 起三位）
+
+- 启动先显示**选择助手**页：Azure（温柔 · 含蓄 · 青蓝与宣纸）、Bordeaux（成熟 · 克制 · 酒红与暗金）
+  与 Snowink（温柔 · 平淡 · 素白与雨青）各一张白色档案卡；点卡片或按 `A` / `B` / `C` 选择，
+  选定后才载入对应的桌宠 / 围棋窗口。
+- 三位助手有各自的 **VRM、界面主题、默认音色、问候语、性格提示词、情绪基线、思维默认档与
+  主动发言节奏**：Azure 用 `Azure.vrm` + 瓷白（天蓝）；Bordeaux 用 `Bordeaux.vrm` + 香槟酒红 / 暗金；
+  Snowink 用 `Snowink.vrm` + 素白 / 雨青，性格是「温柔平淡、桌面助理为主、围棋为辅」。
+- 数据按助手**分库**：Azure 沿用旧的 `backend/data/*.db`；Bordeaux 落 `backend/data/bordeaux/`；
+  Snowink 落 `backend/data/snowink/`（`memory / life / profile / games / joseki_progress` 五库）。
+  情绪余温、人格化状态、长期记忆、日程、棋谱与定式进度都不会串到另一位助手。
+- 后端端口：Azure `8000`、Bordeaux `8001`、Snowink `8002`；`dev_local.ps1` 同时常驻三位，
+  切换只换前端端口、不杀进程，其余两位在后台预热。
+- Snowink 的主动发言比 Bordeaux 慢、比 Azure 更平：首次 18~26 秒、常规 55~95 秒，
+  夜里放慢；主动内容以「陪坐 / 回看刚才那手 / 记得住的小事」为主，允许一个轻问句、不追问。
+  她的情绪基线 `(0.60, 0.52, 0.28)`、事件倍率 `0.95`，默认落在「平静」区域；
+  默认说话长度「适中」、思考档 `1`，提示词小标题与另两位严格对称。
+
+### 界面与明亮重设计（v4.9.0 起，v5.0.2 清晰线稿 / 人物背景 / 自发光）
+
+- **六套主题全部按 60-30-10 与 WCAG 对比度设计**：暖杏（陶土橙）、宣纸（松绿）、
+  瓷白（天蓝，默认；主面板纯白）、夜航（亮杏橙深色）、香槟（酒红 + 暗金）、素白（雨青，Snowink）。大面积纸面提亮，强调色只出现在
+  关键动作；标题条、聊天标题、输入框、气泡、滚动条与 tooltip 共用同一组语义 token。
+- **标题 / 大字号用 Poppins / Lora**（系统未安装时回落中文黑体 / 楷体），正文保持中文优先。
+- **启动选择页重做**：不再并排深色卡片，改为晨光纸上的横向档案卡（编号 01 / 02 / 03、
+  单字徽标、圆形 2D 头像、右侧人物上半身渐显背景、左侧品牌书脊），三张 `*_pet.png` 统一
+  512×512 且角色内容左下对齐（Bordeaux 使用用户指定的 `Bordeaux1.0` 头像，红底、头特写）。
+  窗口按屏幕可用区收缩，卡片区可滚动；
+  窗口尺寸落定后再排版，修掉「一开启只显示半页」的首帧问题。底部还有「通用设置」入口，
+  界面主题 / 自发光 / 思考模式 / 语音朗读 / LLM / 窥屏都在这里调，不必先进围棋页面。
+- **主界面 / 左右栏**改为明亮刊首卡 + 浅雾面标题条；棋盘 3D 背景也随之提亮一档，
+  深色主题仍保留夜航中灰面。修复收起侧栏时阴影在屏幕边缘留下 20px 浅色竖带。
+- **漫画滤镜已移除（v5.0.9）**：`shaders/manga_filter.gdshader` 与 `manga_filter_enabled` 配置键
+  已删除，设置抽屉与 `-- --manga` / `--no-manga` 一并移除；3D 场景回到原生材质，UI 不受影响。
+- **人物自发光（v5.0.2）**：设置面板与右侧抽屉各有一个 0–100% 滑块（`avatar_glow`），
+  直接叠在 VRM 材质的 emission 上；0 即关闭，只影响 3D 人物，不改棋盘与 UI。拖动即时预览，
+  松手写回 `config.json`。
+- **视线与注视（v5.0.2）**：右键拖拽旋转视角时，角色先看玩家相机所在的眼睛高度（不再盯着
+  棋盘下方），旋转结束后保持约 1 秒；平时仍跟随鼠标落点，开局先正对玩家看一眼。
+- **启动提速与快速切换（v5.0.2，v5.0.9 起三位）**：完整启动默认不再等 CosyVoice 加载（原来最多会卡 300 秒），
+  后端与游戏先起来，语音后台接上；Azure 常驻 8000、Bordeaux 常驻 8001、Snowink 常驻 8002，
+  切换只换前端端口，不再杀进程重启，其余两位在后台预热。
+- **对局反馈（v5.0.2）**：她的落子在她开口前就提交并推权威 state，不再等 TTS 合成 / 语音开始才落子；
+  右栏新增「第 N 手 · 刚落谁 · 轮到谁 / 她正在思考」。布局前 10 手隐藏胜率 / 目差，注释也只谈方向与意图。
+- **语音默认静音（v5.0.2；v5.0.9 起在选择页「通用设置」里调）**：默认「先静音」；右侧 ⚙ / 桌宠「预制音」都可热切换，
+  主开关与朗读方式即时推给后端，关闭时后端零合成、不发 speech。
+- **共享日程（v5.0.2，v5.0.9 起三位）**：三位助手各自写 life.db，但日程读取时合并成一张表，
+  标注 `[Azure]` / `[Bordeaux]` / `[Snowink]`；
+  扫描 / 排班 / 完成反馈后自动刷新面板；任何一位都能在共享表里标记别人的条目（按 id 回退到真正
+  持有它的生产库），并写 `schedule.json` + `messages.json` 到
+  `AzureGo-Creative\site`（网页日程表 + 留言板，已并入仓库）。Vercel 域名已部署并验证
+  （`https://xn--7ct857a0qo.life/`，2026-11-04）；后续更新运行 `tools\publish_site.ps1` 即可
+  （本机已登录；换机器或掉登录时先 `vercel login`）。
+- **本地模型维护（v5.0.3）**：`/api/health` 增 `llm_ok`（只做 0.4s TCP 探活、缓存 15 秒），
+  桌宠聊天面板据此把「模型没起来」和「模型在忙」分开提示。（当时的 `tools/llm_watchdog.py`
+  已在 v5.0.4 删除：会留孤儿进程，LLM 改由 `dev_local.ps1` / 下次启动拉起。）
+- **工具调用原文不进气泡（v5.0.3）**：情绪小调用改走纯文本（不再强制 `tool_choice`），
+  并在 `llm_chain.content_text_of` / `speech_text` / 桌宠历史清洗三层整段剥掉
+  `<tool_call>…</tool_call>`；旧聊天记录里的残留也会在显示前消失。
+- **启动询问改纸感对话框（v5.0.3）**：语音朗读 / 等待 CosyVoice 两处改用自绘
+  `ChoiceDialog.gd`（纸面卡片、自动换行、随视口收窄），不再用原生 `ConfirmationDialog`，
+  窄窗口不裁字、配色与整体 UI 一致。
+- **启动器修复（v5.0.4）**：`dev_local.ps1` 过去带**双 BOM**（首行 `﻿#` 会被当成命令报错）；
+  已修为单个 UTF-8 BOM（PowerShell 5.1 没有 BOM 会把中文按 GBK 解析，必须保留一个）。
+  导出包 `build/Azure-Go-v5.0.3-win64/Azure.exe` 之前只按 `res://` 上一级找 `dev_local.ps1`，
+  找到的是 `build/`（不存在）⇒ **静默跳过服务启动**，表现就是「后端起不来」；
+  现在 `_service_root()` 同时从 `res://` 与 **exe 所在目录**各向上找 3 层，并同时确认
+  `dev_local.ps1` + `tools/run_hidden_dev_local.vbs` 存在。已真机验证：直接双击包内 exe，
+  8000 / 8001 / 8080 / 8100 全部自动起来。
+- 删除了 v5.0.3 临时加的外部 `tools/llm_watchdog.py`（与后端职责重复、dev_local 退出后会留孤儿进程）；
+  LLM 仍由 `dev_local.ps1` 启动，`/api/health` 的 `llm_ok` 保留用于诊断。
+- **取经典版之精**：隐藏启动继续用 VBS 的 `sh.Run(cmd, 0, False)`（完全隐藏、不等待、
+  工作目录随脚本走）；单后端启动仍可用 `backend/run_server.bat`（`cd /d %~dp0` + `python -m app.main`）。
+  **不搬回**经典版把 LLM 拉起放进后端进程的做法——本仓库测试锁定了「去本地化」
+  （`app.services` 不得存在、`LLMClient` 不得有 `watch_loop`），本地编排仍归 `dev_local.ps1`。
+- **聊天只会回兜底台词（v5.0.5，Bordeaux 尤其严重）**：根因是**历史被兜底句污染后的自增强循环**——
+  兜底句被当成她的正常发言写进 `chat_history` / 长期记忆，下一轮提示词又把它喂回模型，模型照抄，
+  于是不管问什么都回「唔…思路断了…」。现在：① `FALLBACK_TEXTS` 里的句子一律判失败
+  （`_llm_failed`），失败 / 复读的回合**不写**历史与长期记忆；② 启动恢复历史时丢掉兜底句与
+  「连续同一句」，旧库里已写进去的兜底句在 `_long_term` 注入前再擦一遍；③ 模型复读时重答一次，
+  并把历史里那句 assistant 消息摘掉（只加「别重复」提示实测无效）。
+- **双后端抢单槽位（v5.0.5）**：Azure / Bordeaux 是两个进程，各自的生成锁管不到对方；单槽位
+  llama-server 上后来者会取消前一个请求，表现为「偶发空回复 / 回情绪标记 / 回兜底」。
+  实测 `-np 2` 反而更糟（ROCm + MoE 两路并发生成，单条延迟 45 秒以上、12 条全超时），
+  因此保持 `-c 8192 -np 1`，改成**请求侧退让**：聊天拿不到台词时等 0.5 秒重试一次。
+- **单中括号情绪标记（v5.0.5）**：情绪小调用偶尔写成 `[mood:+0.15,+0.25,-0.10]`（单中括号），
+  过去只剥 `[[...]]`，标记会单独变成一个气泡；现在显示层一并剥掉。
+- **后端日志不再为空（v5.0.5）**：`dev_local.ps1` 改用 `python -u -m app.main`。过去 stdout
+  重定向到文件是块缓冲，`backend*.log` 永远是 0 字节，出问题没有任何证据可查。
+- **启动动效重做：不再用围棋语汇（v5.0.7）**：启动页只讲「程序醒来」，三套方案都不含棋盘、
+  星位、棋子：
+  `breath`（一息微光：中心呼吸 + 声呐环 + 粒子光晕）、`ribbon`（流动光带收束成一道光缝）、
+  `crystal`（冷色晶格从中心生长、节点连网）。选择页的母题同步换成这三种（只占标题右侧的
+  空白带，不压文字），并加入标题 → 副标题 → 卡片的 70ms 错峰淡入。
+  旧的 `ink / orbit / press` 仍可读，自动映射到新三套；默认 `breath`。
+  截图：`-- --shot-launch=ribbon --out=out.png`、`-- --shot-select=out.png --launch=crystal`。
+- **亮色光带（v5.0.8，当前默认）**：`ribbon_light` = 同一套光带的亮底版本——暖白渐变底、
+  蓝→琥珀光带、琥珀色光缝与深墨标题，和选择页的纸面 UI 是同一族颜色。
+  默认 `launch_style` 改为 `ribbon_light`；暗色版仍保留为 `ribbon`，可随时 `--launch=ribbon` 对比。
+- **截图调试（v5.0.7 起用新风格名）**：`-- --shot-launch=breath|ribbon|ribbon_light|crystal --out=out.png` 拍启动页，
+  `-- --shot-select=out.png --launch=ribbon_light` 拍选择页（都只画界面、不拉服务）。
+
+### 另一位助手的近况（v4.9.0）
+
+- 两位助手都知道对方存在，但**只交换近况、不交换隐私**：空闲时后台只读对方的
+  `profile.db` persona（陪伴 / 互动次数 / 情绪）、`games.db` 局数与手数、`life.db` 事件计数
+  （含资料处理次数）和时间戳；**从不打开** `memory.db`，也从不读聊天原文、日程明细或棋谱总结。
+- 近况写成一段第一人称记忆（例如「Azure 那边的近况：…」），同时进入系统提示词；
+  她只知道「对方大概在做什么、什么时候做的、心情如何」，不会假装知道对方的对话内容。
+- **防重复写**：活动指纹（局数 / 手数 / 资料次数 / 互动与时间戳）没变时直接跳过；
+  只有情绪变化时，必须同时满足「情绪三维差 ≥ 12% + 45 分钟冷却」才写；新的活动至少间隔
+  20 分钟；旧近况用 supersede 收口，只保留最新一条。参数在 `cross_assistant_enabled` /
+  `cross_assistant_interval_min` / `cross_assistant_mood_interval_min` / `cross_assistant_mood_delta`。
 
 ### 拟人化节奏
 
@@ -208,6 +337,51 @@ Azure 是一个本地优先的桌面 AI 助手：她可以待在桌面上陪你�
   每条能完成，整组随时取消且不会自动重建。关联挖掘：FP-Growth 从同一天出现的日程类别里
   找常一起做的组合（只给自动排班很小加分），从聊天里找常一起出现的日常元素并存进记忆库；
   支持度 / 置信度 / 提升度三重门槛 + 提示词「只是常见搭配，不是事实」，避免刻板印象与过拟合。
+  **v4.8.0**：双助手——启动选择页、Bordeaux 的独立 VRM / 酒红暗金主题 / 独立人设提示词 /
+  按助手分库的情绪与记忆；选完由 Launcher 通知本地服务切换后端，避免「选了 Bordeaux 却还在读
+  Azure 的记忆」。同时把资源根目录改为按仓库上一级动态解析（`AZURE_ASSET_ROOT` 可覆盖），
+  工作区改名后不再因为写死的 `D:\KataGo` / `D:\CompassistantGo` 找不到 KataGo 而启动失败。
+  **v4.9.0**：全套 UI 重设计——编辑部式「暖纸 × 墨色 × 品牌橙 / 蓝 / 绿」配色、Poppins / Lora
+  display 字体、左对齐刊首式主界面、双卡片选择页、紧凑桌宠面板与战报排版；新增 **VRoid 漫画滤镜**
+  （屏幕空间墨线 + 色阶 + 网点 + 纸纹，只在 3D 场景上，UI 不受影响，设置抽屉可即时开关；
+  **v5.0.9 已整体移除**）。
+  新增 **另一位助手近况**：空闲时只后台读取对方的陪伴时间 / 局数 / 资料处理次数 / 心情等元数据，
+  写进自己的长期记忆；用「活动指纹 + 情绪阈值 + 冷却时间」防重复写入，且**绝不读取**对方的
+  聊天、记忆或日程明细。
+  **v5.0.0**：UI 全量提亮——五套主题改为明亮纸感（暖杏 / 宣纸 / 瓷白 / 夜航 / 香槟），
+  默认瓷白主面板改为纯白；标题条与聊天浮层改用随主题明暗的语义底色；启动选择页改为
+  800×620 的可滚动的横向档案卡，窗口按屏幕自适应并等尺寸落定后再排版；主界面加关键词纸签
+  与轻空气层。Bordeaux 接入 2D 头像（桌宠 / 聊天标题 / 选择页），漫画滤镜改成明亮版
+  （保留角色原色、纸白更亮、弱化墨线与网点；v5.0.9 已移除）。新增 `test_theme.gd`，用 WCAG 对比度门卫
+  锁住正文 / 次级文字 / 按钮 / 标题条 / 输入框；同时修掉深色主题聊天标题与桌宠悬停卡的
+  浅底浅字、收起侧栏的阴影竖带。
+  **v5.0.1**：漫画滤镜改为清晰线稿版（白底、1px 细墨线、保留原色，去掉网点 / 纸纹 /
+  mipmap 模糊；v5.0.9 已移除）；选择页用两张人物上半身参考图做右侧渐显背景；修复「选 Azure 却显示
+  Bordeaux 聊天记录」的后端切换竞态（Launcher 等 `/api/health` 报出目标助手 + PetShell
+  二次身份核对 + 历史响应带 `assistant`），并修掉 `[[mood:...]]` 泄漏到聊天气泡。
+  **v5.0.2**：选择页人物背景改成「优先 import、失败直读 PNG」，新拖进 `assets/` 的图也能
+  出现；卡片宽度 <560px 时切紧凑布局（隐藏编号、人物背景与右侧启动药丸，启动提示移到
+  正文下方），编辑器嵌入 / 360px 小窗不再裁切；800×620 仍显示完整人物背景。人物视线改为右键旋转时
+  正对玩家相机（注视点抬到眼睛高度，旋转后锁定 1 秒）。新增人物自发光 `avatar_glow`
+  （设置面板 + 右侧抽屉滑块）。两位助手即使还没有近况记录，也会在提示词里知道对方的名字
+  与存在；启动 1.5 秒后与每次聊天后各触发一次元数据观察，让对方动态尽快进入自己的记忆。
+  后端改为**双实例热切换**：Azure 8000 / Bordeaux 8001 同时常驻，前端按助手选端口，切换不再
+  重启 Python 进程；服务启动默认不等 CosyVoice，`-SwitchOnly` 只确认目标端口已就绪。
+  **v5.0.9**：第三位助手 **Snowink（雪墨）**——礼貌、温柔平淡的桌面助理（围棋是副业），
+  独立 `Snowink.vrm`、素白 / 雨青主题、`backend/data/snowink/` 分库与 8002 端口；
+  性格取「同坐」为主并揉入「拾趣」的小观察与「记事」的记得住。情绪基线 `(0.60, 0.52, 0.28)`、
+  事件倍率 `0.95`（默认「平静」区域），默认说话「适中」、思考档 `1`；主动发言首次 18~26 秒、
+  常规 55~95 秒，比 Bordeaux 慢、比 Azure 更平。提示词小标题与另两位严格对称，但开场身份句、
+  棋评、总结、窥屏、主动约战与情绪提示语都换成她自己的措辞（`prompts.ASSISTANT_VOICES` 统一取用）。
+  主动发言节奏改为**按助手参数化**（`AssistantProfiles.proactive` → `Main.idle_talk_delay` /
+  `PetShell.humanized_idle_delay_sec`），三位助手的间隔、夜间倍率与未回应增长各不相同。
+  共享日程与「另一位助手近况」扩到三位；选择页三张卡、`A/B/C` 快捷键与可滚动布局同步更新。
+  **同版收尾**：漫画滤镜按 VRoid 官方 Comic 后处理重写（Color Ratio 色阶 / SoftKnee /
+  Strip Density 网点与排线，不再只是描边），随后在 v5.0.9 整体移除；选择助手之前的启动页显示产品名
+  `CompassistantGo`，选定后才显示助手名；三位人设统一为「桌面伴侣为主、围棋为辅」，
+  并补上「被问身份只按第一行回答」的防串味规则；网页留言板按当前助手的口吻、
+  当前情绪与上一条留言的间隔生成（`prompts.web_note`，纯规则零 LLM），
+  网页同步识别第三位 `[Snowink]`；本地三位助手的旧日程表已清空。
 - **资料箱 → 周课表**：图片 / PDF / 文档经 OCR + VLM 读取（OCR 正文足够时自动跳过 VLM）；
   课程表按 OCR 坐标还原成 7 天 × 12 节的周课表（星期、节次、教师、地点、日期），不再压成一串文字。
 - **重扫不再重复 / 事件不再误判（v4.1.7）**：课程按「日期 + 节次 + 标题」去重，
@@ -357,29 +531,50 @@ pip install -r katago_service\requirements.txt
 # 启动本地 LLM / TTS / KataGo / 后端，然后打开游戏
 powershell -NoProfile -ExecutionPolicy Bypass -File .\dev_local.ps1
 
-# 只起服务，不打开游戏（默认会等语音预热）
+# 只起服务，不打开游戏（默认语音后台加载，后端 / 游戏先起来）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\dev_local.ps1 -NoGame
 
-# 快速起后端：语音模型后台加载，不再让后端排队等 TTS
-powershell -NoProfile -ExecutionPolicy Bypass -File .\dev_local.ps1 -NoGame -NoWaitTts
+# 需要「语音完全就绪再启动」时才显式等待（CosyVoice 冷启动可能 15~30 秒）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\dev_local.ps1 -NoGame -WaitTts
 
 # 停止本次启动的服务
 powershell -NoProfile -ExecutionPolicy Bypass -File .\dev_local.ps1 -Stop
+
+# 直接指定助手（跳过启动选择页；后端与游戏窗口用同一位）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\dev_local.ps1 -Assistant bordeaux
+
+# API 版（v6.0.5）：LLM / TTS / 窥屏 VLM 全部走云端 API，不启动任何本地重型模型；
+# embedding 与 OCR 仍保留本地（硬件压力小）。详细配置与 Key 环境变量见 docs/API_MODE.md
+$env:AZURE_LLM_API_KEY = "sk-..."; $env:AZURE_TTS_API_KEY = "sk-..."; $env:AZURE_VLM_API_KEY = "sk-..."
+powershell -NoProfile -ExecutionPolicy Bypass -File .\dev_api.ps1
 ```
+
+不带 `-Assistant` 时，游戏先显示**选择助手**页；选完由 Launcher 调 `-SwitchOnly` 确认目标
+助手后端已就绪。v5.0.9 起 **Azure 常驻 8000、Bordeaux 常驻 8001、Snowink 常驻 8002**，三位后端
+同时运行，切换只换前端端口、不再杀进程重启；第一次启动会把其余两位也在后台预热好。
+也可以绕过选择页直接指定：`-- --assistant=snowink`。
 
 `dev_local.ps1` 会按当前 `game\config.json` 的语音配置选择本地语音引擎，并拉起：
 
 - LLM `http://127.0.0.1:8080/v1`
 - TTS `http://127.0.0.1:9880`
 - KataGo 服务 `http://127.0.0.1:8100`
-- 后端 `http://127.0.0.1:8000`
+- Azure 后端 `http://127.0.0.1:8000`
+- Bordeaux 后端 `http://127.0.0.1:8001`
+- Snowink 后端 `http://127.0.0.1:8002`（三位同时常驻，切换不重启）
 
-> 桌宠自身也会在 `auto_start_services=true` 且 `backend_url` 为本机地址时，通过 `tools/run_hidden_dev_local.vbs` 拉起服务；`AZURE_SERVICES_MANAGED=1` 用于避免重复启动。自动拉起会传 `-NoWaitTts`：**后端先就绪，CosyVoice / MeloTTS 在后台继续加载**，避免桌宠长时间显示离线。
+> 桌宠自身也会在 `auto_start_services=true` 且 `backend_url` 为本机地址时，通过 `tools/run_hidden_dev_local.vbs` 拉起服务；`AZURE_SERVICES_MANAGED=1` 用于避免重复启动。**v5.0.2 起完整启动默认不等语音**：后端与游戏先就绪，CosyVoice / MeloTTS 在后台继续加载；只有显式 `-WaitTts` 才等 `/health`。三位助手后端同时常驻（8000 / 8001 / 8002），`-SwitchOnly` 只确认目标端口已就绪，不再杀旧后端；只有手动单后端模式才需要 `assistants.<id>.backend_url` 覆盖端口。
 
 ### 4.3 手动启动
 
 1. 启动 KataGo 服务：`katago_service\run_server.bat`，等 `/health` 的 `state` 为 `ready`。
-2. 启动后端：`backend\run_server.bat`。
+   **分析 cfg 必须写 `reportAnalysisWinratesAs = SIDETOMOVE`**（与后端 `to_black_perspective` 的
+   换边规则一致；写成 `BLACK` 会让奇数手后的胜率左右颠倒）。服务预热会补全
+   `boardXSize / boardYSize / rules / komi`，正常应在十几秒内从 `warming` 转 `ready`。
+2. 启动**三位**助手的后端：推荐 `powershell -NoProfile -ExecutionPolicy Bypass -File .\dev_local.ps1 -NoGame`
+   （Azure 8000 / Bordeaux 8001 / Snowink 8002 同时常驻）。只手动跑一个 `backend\run_server.bat`（默认 8000 / Azure）时，
+   选 Bordeaux 会连不上 8001、选 Snowink 会连不上 8002；请在对应 `assistants.<id>.backend_url`
+   写 `http://127.0.0.1:8000` 退回单后端。
 3. 启动客户端：
 
 ```powershell
@@ -394,9 +589,13 @@ Godot_v4.6.3-stable_win64.exe --path game -- --game
 
 ### 4.4 配置文件
 
-- 源码运行：`game\config.json`。
-- 发布包：把 `config.json` 放在可执行文件同目录即可覆盖包内默认值。
-- 后端在启动时读取大部分配置；LLM / KataGo / 服务地址等改动后需重启后端。
+- 本地版：`game\config.json`（本地 LLM / TTS / VLM / embedding / OCR，`dev_local.ps1` 使用）。
+- API 版：`game\config.api.json`（云端 LLM / TTS / VLM，embedding 与 OCR 保留本地，`dev_api.ps1` 使用）；
+  客户端也可用环境变量 `AZURE_GAME_CONFIG` 指定配置文件。
+- 发布包：把 `config.json` 放在可执行文件同目录即可覆盖包内默认值（API 版发布包内即 API 模板）。
+- 后端在启动时读取大部分配置；LLM / KataGo / 服务地址等改动后需重启后端；API Key 推荐用环境变量
+  `AZURE_LLM_API_KEY` / `AZURE_TTS_API_KEY` / `AZURE_VLM_API_KEY` / `AZURE_EMBED_API_KEY` /
+  `AZURE_KATAGO_TOKEN`，后端优先读环境变量。
 
 ---
 
@@ -426,8 +625,11 @@ Godot_v4.6.3-stable_win64.exe --path game -- --game
 | --- | --- | --- |
 | `pet_enabled` | `true` | 启动进入桌宠；`--game` / `--no-pet` 可强制围棋 |
 | `pet_height` | `160` | 桌宠显示高度（96–360，菜单四档） |
+| `assistants` | 见上 | 按助手的覆盖块：`bordeaux` 下可写 `vrm_path` / `ui_theme` / `tts_local_voice` / `tts_pitch` / `prompt_system` / `backend_url`（手动单后端时写 8000 可覆盖助手端口）；Azure 继续用全局值 |
+| `cross_assistant_enabled` | `true` | 空闲时只读另一位助手的元数据并写进自己的记忆；看不到对方的聊天 / 记忆 / 日程明细 |
+| `avatar_glow` | `0.0` | 人物自发光强度（0–1）；设置面板 / 右侧抽屉滑块，只叠 VRM 材质 emission |
 | `auto_start_services` | `true` | 本机后端且源码目录存在 `dev_local.ps1` 时自动拉起服务 |
-| `backend_url` | `http://127.0.0.1:8000` | 后端地址 |
+| `backend_url` | `http://127.0.0.1:8000` | 后端基地址；本机 8000 时 Bordeaux 自动用 8001（双后端热切换），远端 / 自定义端口不重映射 |
 | `katago_url` | `http://127.0.0.1:8100` | KataGo 服务地址 |
 | `llm_base_url` / `llm_model` / `llm_api_key` | 本地 | 任意 OpenAI 兼容 LLM |
 | `llm_think_mode` | `1` | 棋评思考档位：0 快速 / 1 中等（默认）/ 2 强思考；聊天档位见 `pet_chat_think_level` |
@@ -435,7 +637,7 @@ Godot_v4.6.3-stable_win64.exe --path game -- --game
 | `time_aware_enabled` | `true` | 注入绝对 / 相对 / 昼夜时间事实 |
 | `memory_enabled` | `true` | 共享聊天流水、episode、长期记忆 |
 | `embed_mode` | `auto` | `auto` / `local` / `http` / `off`；当前包设为 `local` |
-| `embed_local_model` | 空 | 本地 GGUF 路径（当前包：`D:\KataGo\models\qwen3-Embedding.gguf`） |
+| `embed_local_model` | 空 | 本地 GGUF 路径（当前包：工作区上一级 `models\qwen3-Embedding.gguf`；写旧绝对路径时按文件名自动回退） |
 | `embed_local_gpu_layers` | `0` | 本地 embedding 上 GPU 的层数；`0`=CPU，不与主 LLM 抢显存 |
 | `embed_local_threads` / `embed_local_ctx` | `8` / `512` | 本地 embedding 的 CPU 线程与上下文 |
 | `embed_batch_size` / `embed_backfill` | `16` / `true` | 回填批量；启动后台补齐当前模型的向量 |
@@ -464,12 +666,13 @@ Godot_v4.6.3-stable_win64.exe --path game -- --game
 | `knowledge_confidence_min` | `0.55` | 低于此置信度的结果不写记忆 |
 | `knowledge_max_chars` | `420` | 存储摘要的最大字数 |
 | `vlm_enabled` | `true` | 自动窥屏 / 资料图片读取；缺环境时退化 |
-| `tts_enabled` | `true` | 语音总开关 |
+| `tts_enabled` | `false` | 语音总开关；启动询问、右侧 ⚙ 可热切换；关闭时后端零合成、不发 speech |
 | `tts_mode` | `local` | `system` / `local` / `openai` / `aliyun` |
 | `tts_local_base_url` | `http://127.0.0.1:9880/v1` | 本地 TTS |
 | `tts_local_voice` | `azure` | 本地音色（如 `azure` / `xiaoya`） |
 | `tts_sync_speak` | `true` | 同步说话：落子宣告等语音开口；点评 / 聊天文字先到、语音随后播（关闭则文字立即显示） |
 | `pet_chat_tts_prebuilt` | `true` | 桌宠聊天只用预制情绪音（不合成整句；CosyVoice 照常启动，聊天面板可切回） |
+| `schedule_site_dir` | `<repo>\site` | 共享日程 / 留言导出目录；网页读取 `schedule.json` / `messages.json` |
 | `pet_chat_think_level` | `1` | 桌宠聊天思考档：0 无 / 1 低（默认）/ 2 中 / 3 强；面板可即时切换，棋评不受影响 |
 | `ui_theme` | `mist` | 客户端主题 |
 | `prompt_user_name` | `朋友` | 对玩家的称呼 |
@@ -517,6 +720,8 @@ Godot_v4.6.3-stable_win64.exe --path game -- --game
 - 只追加事件：聊天、互动、走神、窥屏、开局、落子、局末；
 - 相对时间事实：距上次互动 / 主动开口 / 聊天 / 落子，以及昼夜相位；
 - **共享日程**：`schedule_items`（资料处理后的日期 / 时间 / 标题 / 备注 / 来源）。
+  Bordeaux 使用同构的 `backend/data/bordeaux/life.db`；读取时两位助手的日程会合并成一张表，
+  面板与网页用 `[Azure]` / `[Bordeaux]` 标明来源，处理完自动刷新并导出网页。
 
 进程不在时时间仍在走：启动时按真实流逝时间把慢变量结转到“现在”。
 
@@ -622,9 +827,11 @@ cd backend
 python -m unittest discover -s tests -q
 ```
 
-当前全量：**1302 tests OK**（含 `test_knowledge.py` 的 35 项、`test_aesthetics.py` 的 22 项、
+当前全量：**1316 tests OK**（含 `test_knowledge.py` 的 35 项、`test_aesthetics.py` 的 22 项、
 `test_association.py` 的 10 项 FP-Growth / 记忆关联 / 日程共现、`test_exam_plan.py` 的 8 项
-复习规划）。
+复习规划、`test_assistant.py` 的 5 项双助手配置 / 分库 / 人设隔离、`test_cross_assistant.py` 的
+5 项元数据读取 / 隐私边界 / 指纹去重、`test_agent.py` 的 `[[mood:...]]` 清洗项、
+`test_speech_text.py` 的 `strip_markers` 与 `test_main.py` 的聊天历史身份戳）。
 
 ### 前端门卫
 
@@ -643,7 +850,7 @@ Get-ChildItem game\tests\test_*.gd | ForEach-Object {
 }
 ```
 
-当前 21 个前端脚本全部通过；`test_pet_shell.gd` 166 项断言（含月历 / 周视图 / 表上方紧凑清单 / 完成保留 / 聊天排程与历史清洗 / 圆形遮罩 / 四档思考 / 极窄聊天适配 / 测试清理按钮 / 多屏选屏 / Azure 规划标签、整组取消与规划说明可见），`test_mode_transition.gd` 10 项断言（纸张转场曲线 / 端点 / 时长 / busy），`test_config.gd` 221 项断言。
+当前 23 个前端脚本全部通过；`test_pet_shell.gd` 184 项断言（含月历 / 周视图 / 表上方紧凑清单 / 完成保留 / 聊天排程与历史清洗 / 圆形遮罩 / 四档思考 / 极窄聊天适配 / 测试清理按钮 / 多屏选屏 / 选择页窗口收缩 / 双助手身份闸 / Azure 规划标签、整组取消与规划说明可见 / 双助手启动判断），`test_mode_transition.gd` 10 项断言（纸张转场曲线 / 端点 / 时长 / busy），`test_config.gd` 245 项断言（含助手分库、保存隔离、近况 / 人物自发光开关、漫画滤镜键已移除 / 双后端端口映射），`test_assistant_select.gd` 26 项断言（白色档案卡 / 三助手头像 512×512 / 对比度 / 可滚动 / 选择信号 / 通用设置入口 / 开场白与试听句），`test_theme.gd` 60 项断言（六套主题的语义 token 与 WCAG 对比度），`test_view_helpers.gd` 68 项断言（含对局进度文案）。
 
 ### 启动自检
 
@@ -670,6 +877,11 @@ godot --headless --path game --export-release "Windows Desktop" "build\Azure.exe
 ```
 
 导出后把 `game\config.json` 与仓库根目录的 `Azure.vrm` 复制到 `build\`（与 exe 同目录），双击 `build\Azure.exe` 即可运行。`build/` 是本地产物，已 gitignore。
+
+API 版发布包（v6.0.5）：导出同一份 `Azure.exe` 后，把 `game\config.api.json` 复制为包内 `config.json`，
+配三个 `.vrm`、`LICENSE`、`README.txt`、`TECHNICAL.md`、`INNOVATION.md`、`docs/API_MODE.md`、
+`docs/IMPLEMENTATION_METHODS.md` 放进 `build\Azure-Go-v6.0.5-api-win64\` 并打包 zip；
+本地版仍用 `game\config.json` + `dev_local.ps1`，行为不变。
 
 发布前建议检查：
 

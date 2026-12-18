@@ -10,6 +10,9 @@
   ② LLM「情绪变化」小调用（apply_delta）：由 AzureAgent 异步限频执行，失败静默。
 结算时机只在事件点与界面心跳，绝不进每帧路径。
 """
+# 【跨文件】上游：llm.py ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import math
 import re
@@ -25,6 +28,25 @@ DELTA_MAX = 0.4         # 单次增量上限（事件表与 LLM 都受此约束�
 # 基线（「平静」）：初始值 = 回落目标。**唯一一份数字**——别处（如情绪波动的 `agent.emotion_bias`）
 # 引用它而不是抄一份字面量（修复轮 1 / Minor #2：抄副本会各自静默漂移）。
 BASELINE = (0.58, 0.55, 0.30)
+
+# —— 助手情绪画像（v5.0.9）——
+# 基线决定「她平时是什么心情」，event_scale 决定同一件事把她推动多少。
+# Azure 含蓄克制（默认）；Bordeaux 表情更丰富、基线更亮；Snowink 温柔平淡、反应更小。
+# 区域索引 = band(v)*9 + band(c)*3 + band(a)：Snowink 的 (0.60, 0.52, 0.28) 落在「平静」。
+EMOTION_PROFILES = {
+    "azure": {"baseline": BASELINE, "event_scale": 1.0},
+    "bordeaux": {"baseline": (0.64, 0.68, 0.52), "event_scale": 1.25},
+    "snowink": {"baseline": (0.60, 0.52, 0.28), "event_scale": 0.95},
+}
+
+
+def profile_for(assistant_id) -> dict:
+    """按助手 id 取情绪画像；未知 / 空 id 一律回落 Azure（不抛、不返回空表）。
+
+    **跨文件**：``agent.py`` 装配 ``EmotionModel`` 时调用；``prompts.assistant_id`` 是唯一真身。
+    """
+    key = str(assistant_id or "").strip().lower()
+    return EMOTION_PROFILES.get(key, EMOTION_PROFILES["azure"])
 
 # 区域索引 = v带*9 + c带*3 + a带（带 0/1/2 = 低/中/高）
 # morphs 只用 Fcl_ALL_*；filler 取自 TTS 预制语气词库；burst 复用现有一次性表情
@@ -96,6 +118,9 @@ EVENT_DELTAS = {
     "self_blunder": (-0.09, 0.0, 0.08),     # 自己明显下坏了：更懊恼
     "summary_win": (0.08, 0.0, 0.03),       # 对局结束：自己赢了
     "summary_lose": (-0.06, 0.03, -0.02),   # 对局结束：玩家赢了
+    # v6.0.0 好感：被玩家夸 / 亲近时更高兴；吃醋只是短暂情绪，不落到好感上。
+    "affection": (0.08, 0.02, 0.03),        # 玩家夸她 / 说了亲近的话
+    "jealous": (-0.07, 0.10, 0.10),         # 玩家提到别的助手：有点吃醋、好奇又有点醒
 }
 
 # 事件的中文短描述（喂给 LLM「情绪变化」提示词；玩家一律称「对面」——「他」会被台词照抄成第三人称）
@@ -124,6 +149,8 @@ EVENT_DESCS = {
     "self_blunder": "你刚下的这手明显亏了，心里很不服气",
     "summary_win": "对局结束，你赢了",
     "summary_lose": "对局结束，对面赢了",
+    "affection": "对面夸了你，或说了让你觉得亲近的话",
+    "jealous": "对面提到了别的助手，你心里有点酸，但不想真的生气",
 }
 
 # LLM「情绪变化」输出的解析正则（含全角冒号/逗号）
@@ -134,6 +161,7 @@ _DELTA_RE = re.compile(
 
 
 def _clampf(x, lo, hi):
+    """把 ``x`` 夹进 ``[lo, hi]``；不判 ``NaN``（调用方喂进来的都是事件增量 / 存储值）。"""
     return lo if x < lo else (hi if x > hi else x)
 
 
@@ -155,14 +183,35 @@ class EmotionModel:
     # `agent.emotion_bias`）引用同一份数字，别抄字面量副本（修复轮 1 / Minor #2）。
     BASELINE = BASELINE
 
-    def __init__(self):
-        self.v = BASELINE[0]           # 愉悦度
-        self.c = BASELINE[1]           # 好奇度
-        self.a = BASELINE[2]           # 唤醒度
-        self.baseline = BASELINE       # 初始值 / 回落目标（平静）
+    def __init__(self, baseline=None, event_scale=1.0):
+        """按助手基线装配情绪模型；三维初值一律等于基线（新开局是「平静」）。
 
-        self._bands = [1, 1, 0]        # 当前各维分带（滞回比较用）
-        self._region = 12              # 当前区域索引（baseline → 平静）
+        **输入**：``baseline`` 为 ``(v, c, a)`` 三元组（愉悦 / 好奇 / 唤醒，0~1）；缺省 / 长度
+        不为 3 / 脏值一律退回模块常量 ``BASELINE``（Azure 的含蓄克制基线）。``event_scale``
+        是事件增量的整体倍率，夹在 ``0.5~2.0``（Bordeaux 更大，见 ``agent.py`` 的装配处）。
+        **输出**：无。
+        **跨文件**：装配点 ``agent.py`` 的 ``AzureAgent.__init__``（按 ``assistant`` 选基线）；
+        本类只负责「拿到什么用什么」，不读配置、不认助手名。
+        **硬约束**：``_bands`` / ``_region`` 必须与三维数值**同时**初始化——区域索引 =
+        ``band(v)*9 + band(c)*3 + band(a)``（0..26），少算一格就会让 ``info()`` 取错表情；
+        ``_t_ms`` 用 ``time.monotonic()``（墙钟跳变不该影响情绪衰减）。
+        """
+        # v5.0.2：两位助手可用不同情绪基线 / 反应幅度。Azure 含蓄克制（默认），
+        # Bordeaux 更外放：基线更愉快、好奇、活跃，事件增量放大一点。
+        try:
+            base = tuple(float(x) for x in (baseline or BASELINE))
+            if len(base) != 3:
+                base = BASELINE
+        except (TypeError, ValueError):
+            base = BASELINE
+        self.baseline = tuple(max(0.0, min(1.0, x)) for x in base)
+        self.event_scale = max(0.5, min(2.0, float(event_scale or 1.0)))
+        self.v = self.baseline[0]      # 愉悦度
+        self.c = self.baseline[1]      # 好奇度
+        self.a = self.baseline[2]      # 唤醒度
+
+        self._bands = [self._raw_band(self.v), self._raw_band(self.c), self._raw_band(self.a)]
+        self._region = self._bands[0] * 9 + self._bands[1] * 3 + self._bands[2]
         self._t_ms = 0                 # 上次结算时刻（懒衰减基准）
         self._hold_until_ms = 0.0      # 情绪粘性截止（事件后的一小段“余温”）
 
@@ -183,6 +232,7 @@ class EmotionModel:
         return REGIONS[i]
 
     def region_name(self):
+        """当前区域的中文名（表情 / 语气层用；区域表缺 ``name`` 时返回空串）。"""
         return str(self.info().get("name", ""))
 
     def think_hint(self):
@@ -206,9 +256,9 @@ class EmotionModel:
         """事件结算：查表取增量并立即生效；``scale`` 用于「哄与惯性」的衰减 / 安抚加成。"""
         d = EVENT_DELTAS.get(ev, (0.0, 0.0, 0.0))
         try:
-            k = max(0.0, float(scale))
+            k = max(0.0, float(scale)) * self.event_scale
         except (TypeError, ValueError):
-            k = 1.0
+            k = 1.0 * self.event_scale
         self.apply_delta(d[0] * k, d[1] * k, d[2] * k)
 
     def apply_delta(self, dv, dc, da):
@@ -320,4 +370,9 @@ class EmotionModel:
 
     @staticmethod
     def _raw_band(x):
+        """无滞回的原始分带：``< BAND_LO`` → 0、``< BAND_HI`` → 1、否则 2。
+
+        只被 ``_band``（带滞回）与初始化 / ``reset``（直接落带、不走滞回）调用；
+        区域索引 ``band(v)*9 + band(c)*3 + band(a)`` 依赖它恒返回 0/1/2。
+        """
         return 0 if x < BAND_LO else (1 if x < BAND_HI else 2)

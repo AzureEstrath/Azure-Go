@@ -10,6 +10,9 @@
   （每段 N+1 次），深度压到 ``FAST_VISITS``，不碰当前对局；
 - **失败可读**：引擎 / LLM 任一失败都退回**基于棋谱与已有记录**的兜底点评，绝不让复盘卡死。
 """
+# 【跨文件】上游：main.py ｜ 下游：actions.py、events.py、prompts.py ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import math
 
@@ -45,6 +48,7 @@ def plan_segments(total) -> list:
 
 
 def _fmt_wr(v) -> str:
+    """胜率转百分比文本（``0.5234`` → ``"52.3%"``）；转不出数字返回 ``"—"``。"""
     try:
         return "%.1f%%" % (float(v) * 100.0)
     except (TypeError, ValueError):
@@ -52,6 +56,7 @@ def _fmt_wr(v) -> str:
 
 
 def _visits(agent) -> int:
+    """这一段用的搜索量：取引擎配置手数并夹到 ``[20, FAST_VISITS]``，脏值回落 ``FAST_VISITS``。"""
     try:
         configured = int(getattr(agent.katago, "max_visits", FAST_VISITS))
     except (TypeError, ValueError):
@@ -122,12 +127,19 @@ async def analyze_segment(engine, moves, start, end, visits=None) -> dict:
 
 
 def _row_line(r: dict) -> str:
+    """把一手棋的数据渲染成一行：「第N手 你/我 坐标：黑胜率 a → b」。"""
     return "第%d手 %s %s：黑胜率 %s → %s" % (
         int(r["move_no"]), "你" if r["color"] == "black" else "我", str(r["gtp"]),
         _fmt_wr(r.get("wr_before")), _fmt_wr(r.get("wr_after")))
 
 
 def _quality(r: dict) -> str:
+    """按这一手的胜率损失给一句人话评价（亏 / 略亏 / 好棋 / 稳）。
+
+    **输入**：``r`` 里的 ``loss``（黑方视角的胜率下降）；缺失或脏值当 0.0。
+    **输出**：四种固定措辞之一：≥0.08「明显亏了」、≥0.03「有点亏」、≤-0.05「好棋」，其余「还稳」。
+    **硬约束**：纯查表分档、不读全局状态；只用于提示词与兜底点评，不进棋盘。
+    """
     loss = float(r.get("loss", 0.0))
     if loss >= 0.08:
         return "这一手明显亏了"
@@ -139,6 +151,13 @@ def _quality(r: dict) -> str:
 
 
 def _notes_in_range(record, start, end):
+    """取这盘棋在 ``(start, end]`` 手之间的既有记录，供本段点评复用。
+
+    **输入**：``record`` 棋谱存档（``notes`` / ``losses`` 可能在顶层或 ``meta`` 里）、手数区间。
+    **输出**：人话行列表（逐手注记最多 4 条、亏损记录最多 6 条）；无记录返回 ``[]``。
+    **跨文件**：数据来自局末逐手存档（``state.note_move``），这里**只读**，不改记录。
+    **硬约束**：脏条目（非 dict / 手数转不出整数）直接跳过，不抛。
+    """
     meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
     notes = record.get("notes")
     if not isinstance(notes, list):
@@ -217,10 +236,11 @@ def build_messages(agent, record, seg, index, total, previous="") -> list:
     prev = str(previous or "").strip()
     if prev:
         parts.append("【你上一段刚说过（别重复）】" + prev[:220])
+    tone = prompts.voice("review_tone", "慵懒但专业")
     parts.append(
-        "【要求】用Azure的口吻（我/你，别说「黑方/白棋」）说 2~4 句，控制在 110 字内："
-        "先概括这一段的走势，再点 1~2 个关键处；关键处可以带坐标，但别逐手念；"
-        "语气慵懒但专业，像陪练在旁边一起看棋。"
+        "【要求】用%s的口吻（我/你，别说「黑方/白棋」）说 2~4 句，控制在 110 字内：" % prompts.assistant_name
+        + "先概括这一段的走势，再点 1~2 个关键处；关键处可以带坐标，但别逐手念；"
+        + "语气%s，像陪练在旁边一起看棋。" % tone
     )
     parts.append(
         "可以在句首或句中自然插入行为标签：%s（每次最多一个，不要输出别的花括号）。"
@@ -265,6 +285,7 @@ def fallback_text(seg, index, total) -> str:
 
 
 def _usable(text: str) -> bool:
+    """这段点评能不能用：非空，且不是兜底的「调用出错 / 调用失败」。"""
     t = str(text or "").strip()
     return t != "" and not t.startswith("调用出错") and t != "调用失败"
 

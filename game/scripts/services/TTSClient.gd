@@ -1,3 +1,5 @@
+## 【跨文件】上游：PetShell.gd
+## 　　　　　下游：—
 class_name TTSClient
 extends Node
 ## 语音**播放器**（计划 05）：合成、切句、清洗全在后端，前端只按 `speech` 指令出声。
@@ -58,6 +60,7 @@ var think_filler_budget := 0           # 本回合剩余可自动插的 think �
 var _interrupting := false             # 正在做淡出打断；期间不许 _pump 新语音
 var _interrupt_gen := 0                # 打断代际：stop() 会作废尚未执行完的淡出回调
 
+## 入树：建正式朗读与语气词两个播放器，接上 `finished`，并载入预制语气词
 func _ready() -> void:
 	_player = AudioStreamPlayer.new()
 	add_child(_player)
@@ -182,15 +185,23 @@ func begin_filler_turn() -> void:
 func set_mood_pitch(p: float) -> void:
 	mood_pitch = clampf(p, -0.15, 0.15)
 
-## 播放预制欢迎语音（assets/voice/welcome_<名字>.wav）：开场问候零等待，不必等合成。
+## 播放预制欢迎语音（assets/voice/welcome_<助手>_<名字>.wav，旧文件 welcome_<名字>.wav 兼容）。
 ## 有对应文件才播并返回 true（调用方据此把文字直接显示）；否则返回 false，走普通流程。
-func play_welcome(name: String) -> bool:
+## 双助手：优先找带 assistant_id 的文件，避免 Bordeaux 一开口却是 Azure 的声线。
+func play_welcome(name: String, assistant_id: String = "") -> bool:
 	if not enabled or _player == null:
 		return false
 	var key := name.strip_edges().to_lower()
 	if key == "":
 		return false
-	var res := FILLER_DIR.path_join("welcome_%s.wav" % key)
+	var res := ""
+	var aid := assistant_id.strip_edges().to_lower()
+	if aid != "" and aid != "azure":
+		res = FILLER_DIR.path_join("welcome_%s_%s.wav" % [aid, key])
+		if not ResourceLoader.exists(res):
+			res = ""
+	if res == "":
+		res = FILLER_DIR.path_join("welcome_%s.wav" % key)
 	if not ResourceLoader.exists(res):
 		return false                              # 没有预制欢迎语音是常态：静默退回普通流程
 	var st := load(res)
@@ -239,7 +250,7 @@ func speak_system(text: String, seq: int, kind := "") -> int:
 		# 只让文字照常显示；就绪后后续台词自动走本地音频。
 		if not _suppress_noted:
 			_suppress_noted = true
-			status.emit("CosyVoice 正在加载：这几句先只显示文字，起好后自动用 Azure 音色")
+			status.emit("CosyVoice 正在加载：这几句先只显示文字，起好后自动接上当前音色")
 		speech_skipped.emit.call_deferred(g)
 		return g
 	if text.strip_edges() == "":
@@ -330,6 +341,7 @@ func is_slow_engine() -> bool:
 
 # ================= 内部 =================
 
+## 更新朗读状态，只在真的变化时发 `speaking_changed`
 func _set_speaking(v: bool) -> void:
 	if v == _speaking:
 		return
@@ -350,6 +362,7 @@ func _exit_tree() -> void:
 		OS.kill(_sapi_pid)          # 无条件杀，is_process_running 有时已追不到子进程
 	_sapi_pid = -1
 
+## 每帧：推进失败冷却；系统语音子进程结束后收尾并接着读队列
 func _process(delta: float) -> void:
 	if _cooldown > 0.0:
 		_cooldown -= delta
@@ -438,6 +451,7 @@ func _make_stream(b: PackedByteArray) -> AudioStream:
 		return null
 	return mp3
 
+## 把 16bit PCM 的 RIFF WAV 解析成 AudioStreamWAV；非 PCM 或没有 data 块回 null
 func _wav_stream(b: PackedByteArray) -> AudioStream:
 	var pos := 12
 	var ch := 1

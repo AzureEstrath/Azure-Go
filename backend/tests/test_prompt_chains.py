@@ -147,8 +147,10 @@ class AgentSystemMessageTest(unittest.TestCase):
 
     def test_sys_msg_matches_legacy(self):
         agent, _eng, _llm, _bus = mk_agent()
-        self.assertEqual(agent._sys_msg(),
-                         _legacy_messages("", agent.mood.region_name(), "", "")[0])
+        expected = _legacy_messages("", agent.mood.region_name(), "", "")[0]
+        # v5.1.3：系统消息固定追加「同行认知卡」，其余与旧实现逐字符一致。
+        expected["content"] += "\n\n" + prompts.peers_note(prompts.assistant_id)
+        self.assertEqual(agent._sys_msg(), expected)
 
     def test_limit_len_uses_len_note(self):
         agent, _eng, _llm, _bus = mk_agent()

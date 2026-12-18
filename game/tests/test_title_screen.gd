@@ -57,6 +57,9 @@ func _run() -> void:
 		veil != null and (veil as Control).mouse_filter == Control.MOUSE_FILTER_STOP)
 	_check("① 纸幕是半透明的（远处的棋盘要透出来）",
 		veil != null and (veil as ColorRect).color.a < 0.7)
+	_check("① 纸幕使用全屏锚点（不是 0×0 的假遮罩）",
+		veil != null and (veil as Control).anchor_right == 1.0
+		and (veil as Control).anchor_bottom == 1.0)
 
 	# —— ② 打开 / 关闭 ——
 	t.open()

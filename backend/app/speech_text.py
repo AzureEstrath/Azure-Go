@@ -10,6 +10,9 @@
 - ``chunk_for_synthesis`` ↔ ``TTSClient.gd:377-393``（``_chunk_for_slow``，另按 T1 补超长句硬切）
 - ``extract_tone``        ↔ ``Main.gd:796-806``（``_strip_tone``）
 """
+# 【跨文件】上游：agent.py、main.py ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import re
 
@@ -37,6 +40,29 @@ SYMBOL_RE = re.compile(
 # ``[[...]]`` 双中括号标记：这是语气标记（``[[tone:...]]`` / ``[[mood:...]]``）的形态，
 # 整段丢弃，绝不能念出来——Review Focus 的「语气标记泄漏」正指这条（T8①）。
 _MARKER_RE = re.compile(r"\[\[[^\[\]]*\]\]")
+_TONE_PREFIX_RE = re.compile(r"\[\[\s*tone\s*[:：]", re.IGNORECASE)
+# v5.0.5：情绪小调用偶尔写成**单**中括号（实机见过气泡里只有 ``[mood:+0.15,+0.25,-0.10]``）。
+# 旧实现只认双中括号，标记就原样显示给玩家。单括号只认 mood——别的单括号内容可能就是正文。
+_SINGLE_MOOD_RE = re.compile(r"\[\s*mood\s*[:：][^\[\]]*\]", re.IGNORECASE)
+
+# 工具调用原文（v5.0.3）：本地模型偶发把 ``<tool_call><function=MoodDelta>…`` 写进 content，
+# 旧聊天记录里也已经存进去过。显示与朗读都必须整段丢掉，不能让 XML 进气泡。
+_TOOL_CALL_RE = re.compile(r"<tool_call>.*?</tool_call>", re.S | re.I)
+_TOOL_FUNC_RE = re.compile(r"<function\s*=[^>]*>.*?</function>", re.S | re.I)
+_TOOL_TAG_RE = re.compile(r"</?(?:tool_call|function|parameter)(?:\s*=[^>]*)?>", re.I)
+
+
+def _strip_tool_calls(text: str) -> str:
+    """剥掉模型误吐的工具调用残形（三层里的第二层）。
+
+    本地 llama-server 在单槽位复用强制语法后，会把上一轮的结构化输出原样带出来，
+    形如 ``<tool_call><function=MoodDelta><parameter=dv>…``。这里依次删：
+    整段 ``<tool_call>…</tool_call>`` → 孤立的 ``<function=…>`` → 所有工具标签。
+    第三层在 `PetView._clean_chat_text`（前端显示前再兜一次）。
+    """
+    text = _TOOL_CALL_RE.sub("", str(text))
+    text = _TOOL_FUNC_RE.sub("", text)
+    return _TOOL_TAG_RE.sub("", text)
 
 # 超长句软切用的断点集合：标点 / 空格 / 换行（句末终止符与 Interfaces 清单一致，另含前端
 # TTSClient.gd:348 里的 ``…``，并补充逗号以便把长句切得更自然）。
@@ -66,6 +92,34 @@ def clean_for_speech(text: str) -> str:
     if len(s) > MAX_CHARS:
         s = s[:MAX_CHARS] + "…"
     return s
+
+
+def strip_markers(text: str) -> str:
+    """剥离 **所有** ``[[...]]`` 舞台标记（tone / mood / 未知标记），只留正文。
+
+    显示层统一用它：情绪小调用的 ``[[mood:+0.1,+0.2,+0.1]]`` 绝不能混进聊天气泡，
+    旧记忆里已经写进去的标记也要在出口擦掉。
+    """
+    if not text:
+        return ""
+    return _strip_tool_calls(_SINGLE_MOOD_RE.sub("", _MARKER_RE.sub("", str(text)))).strip()
+
+
+def strip_non_tone_markers(text: str) -> str:
+    """剥离 mood / 未知 ``[[...]]`` 标记，但**保留** ``[[tone:...]]`` 给 TTS / 语气词层。
+
+    ``Agent.clean_reply`` 必须走这条：台词展示前由前端 / TTS 各自处理 tone，
+    直接把 tone 也删掉会让语音语气标记失效。
+    """
+    if not text:
+        return ""
+
+    def _keep_tone(m):
+        """``re.sub`` 的替换函数：是 ``[[tone:…]]`` 就原样留下，其余标记替换成空串。"""
+        marker = m.group(0)
+        return marker if _TONE_PREFIX_RE.match(marker) else ""
+
+    return _strip_tool_calls(_SINGLE_MOOD_RE.sub("", _MARKER_RE.sub(_keep_tone, str(text)))).strip()
 
 
 def extract_tone(text: str) -> tuple[str, str]:

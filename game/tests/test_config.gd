@@ -8,9 +8,9 @@ extends SceneTree
 
 const TMP := "user://test_config_tmp.json"
 ## 「后端自行拉起引擎」时代的旧键值（只需非默认、可辨识；save() 之后必须消失）
-const KATAGO_BIN := "D:/KataGo/bin/katago/katago.exe"
-const KATAGO_MODEL := "D:/KataGo/models/model-b18c384nbt.bin.gz"
-const KATAGO_CONFIG := "D:/KataGo/bin/katago/default_gtp.cfg"
+const KATAGO_BIN := "D:/CompassistantGo/bin/katago/katago.exe"
+const KATAGO_MODEL := "D:/CompassistantGo/models/model-b18c384nbt.bin.gz"
+const KATAGO_CONFIG := "D:/CompassistantGo/bin/katago/default_gtp.cfg"
 ## save() 应清掉的旧键（v2.x 遗留：本地编排 / 本地语音拉起）
 const DEAD_KEYS := [
 	"backend_mode", "llm_auto_start", "llm_exe", "llm_model_path", "llm_port",
@@ -54,6 +54,10 @@ func _read_raw() -> Dictionary:
 
 func _run() -> void:
 	print("[config] 配置读写自检（临时文件 ", TMP, "，不碰 game/config.json）")
+
+	# —— 0) v5.3.2：桌游 / 语音询问必须是独立原生窗口，不能嵌进 240×280 桌宠窗 ——
+	_check("子窗口不嵌入主窗口（桌游可独立 1500×920）",
+		ProjectSettings.get_setting("display/window/subwindows/embed_subwindows") == false)
 
 	# —— 1) v2.x 旧配置：cosyvoice → openai；azure 是自建服务活音色，须原样保留 ——
 	_write_raw({"tts_mode": "cosyvoice", "tts_voice": "azure"})
@@ -136,6 +140,29 @@ func _run() -> void:
 	var cvd := AzureConfig.load_config(TMP)
 	_check("VLM 键缺失 ⇒ 默认启用 / 空地址 / 自动拉起 / 8090",
 		cvd.vlm_enabled and cvd.vlm_base_url == "" and cvd.vlm_auto_start and cvd.vlm_port == 8090)
+	# —— 1e2) v6.0.5 API 版：云端 VLM Key / 模型 id / 本地回退 / OCR 模式 ——
+	_write_raw({"vlm_api_key": " sk-vlm ", "vlm_api_model": " qwen-vl-max ",
+		"vlm_local_fallback": false, "ocr_mode": " API "})
+	var cv_api := AzureConfig.load_config(TMP)
+	_check("vlm_api_key 去空白读入", cv_api.vlm_api_key == "sk-vlm")
+	_check("vlm_api_model 去空白读入", cv_api.vlm_api_model == "qwen-vl-max")
+	_check("vlm_local_fallback=false 读入", cv_api.vlm_local_fallback == false)
+	_check("ocr_mode 归一化为小写 api", cv_api.ocr_mode == "api")
+	_write_raw({"ocr_mode": "bogus", "vlm_api_key": 123})
+	var cv_bad := AzureConfig.load_config(TMP)
+	_check("ocr_mode 脏值回落 local", cv_bad.ocr_mode == "local")
+	_check("vlm_api_key 脏值保持空串", cv_bad.vlm_api_key == "")
+	_write_raw({})
+	var cv_def := AzureConfig.load_config(TMP)
+	_check("VLM API 新键缺省值（空/空/允许回退/本地 OCR）",
+		cv_def.vlm_api_key == "" and cv_def.vlm_api_model == ""
+		and cv_def.vlm_local_fallback == true and cv_def.ocr_mode == "local")
+	cv_api = AzureConfig.load_config(TMP)
+	cv_api.vlm_api_key = "sk-file"
+	OS.set_environment("AZURE_VLM_API_KEY", "sk-env")
+	_check("AZURE_VLM_API_KEY 环境变量优先", cv_api.vlm_key_effective() == "sk-env")
+	OS.set_environment("AZURE_VLM_API_KEY", "")
+	_check("环境变量清空后回落到 config 值", cv_api.vlm_key_effective() == "sk-file")
 	_write_raw({"persona_enabled": false})
 	_check("人格化开关读入 false", AzureConfig.load_config(TMP).persona_enabled == false)
 	_write_raw({"persona_relationship_enabled": true, "persona_address_name": " 搭档 "})
@@ -152,6 +179,48 @@ func _run() -> void:
 		_write_raw({"persona_address_name": bad})
 		_check("关系称呼名脏值 %s ⇒ 空串" % str(bad),
 			AzureConfig.load_config(TMP).persona_address_name == "")
+
+	# —— 1f) v4.8.0 另一位助手近况（默认开）；漫画滤镜已移除（v5.0.9）——
+	_write_raw({})
+	var c_cross := AzureConfig.load_config(TMP)
+	_check("cross_assistant_enabled 缺省 ⇒ 开", c_cross.cross_assistant_enabled)
+	_write_raw({"cross_assistant_enabled": false})
+	var c_cross2 := AzureConfig.load_config(TMP)
+	_check("近况开关读入 false", not c_cross2.cross_assistant_enabled)
+	_write_raw({"cross_assistant_enabled": "false"})
+	var c_cross3 := AzureConfig.load_config(TMP)
+	_check("近况开关脏值不误读（仍默认开）", c_cross3.cross_assistant_enabled)
+	c_cross2.save()
+	var out_cross := _read_raw()
+	_check("save() 写回近况开关且不再写漫画键",
+		out_cross.get("cross_assistant_enabled", true) == false
+		and not out_cross.has("manga_filter_enabled"))
+	# 旧版配置里残留的漫画键：读的时候忽略，保存时顺手清掉。
+	_write_raw({"manga_filter_enabled": true})
+	var c_legacy := AzureConfig.load_config(TMP)
+	c_legacy.save()
+	_check("旧配置里的 manga_filter_enabled 保存时被清掉",
+		not _read_raw().has("manga_filter_enabled"))
+	# —— 1g) v5.0.2 人物自发光：0..1，默认 0 ——
+	_write_raw({})
+	_check("avatar_glow 缺省 ⇒ 0", is_zero_approx(AzureConfig.load_config(TMP).avatar_glow))
+	_write_raw({"avatar_glow": 0.65})
+	var c_glow := AzureConfig.load_config(TMP)
+	_check("avatar_glow 读入 0.65", is_equal_approx(c_glow.avatar_glow, 0.65))
+	_write_raw({"avatar_glow": 9.0})
+	_check("avatar_glow 上界夹到 1.0",
+		is_equal_approx(AzureConfig.load_config(TMP).avatar_glow, 1.0))
+	_write_raw({"avatar_glow": "0.35"})
+	_check("avatar_glow 数字字符串可读",
+		is_equal_approx(AzureConfig.load_config(TMP).avatar_glow, 0.35))
+	_write_raw({"avatar_glow": ["x"]})
+	_check("avatar_glow 脏值回落 0",
+		is_zero_approx(AzureConfig.load_config(TMP).avatar_glow))
+	var c_glow2 := AzureConfig.load_config(TMP)
+	c_glow2.avatar_glow = 0.45
+	c_glow2.save()
+	_check("save() 写回 avatar_glow",
+		is_equal_approx(float(_read_raw().get("avatar_glow", -1.0)), 0.45))
 
 	# —— 2) 已废弃音色 id → 模板默认音色 ——
 	for dead in ["中文男", "azure-soft"]:
@@ -179,6 +248,10 @@ func _run() -> void:
 	c3.vlm_enabled = false
 	c3.vlm_base_url = "http://127.0.0.1:8091/v1"
 	c3.vlm_port = 8091
+	c3.vlm_api_key = "sk-vlm-save"
+	c3.vlm_api_model = "gpt-4o-mini"
+	c3.vlm_local_fallback = false
+	c3.ocr_mode = "api"
 	c3.persona_enabled = false
 	c3.persona_relationship_enabled = true
 	c3.persona_address_name = "搭档"
@@ -201,6 +274,10 @@ func _run() -> void:
 	_check("save() 写回窥屏开关", out.get("vlm_enabled", true) == false)
 	_check("save() 写回 VLM 地址", out.get("vlm_base_url", "") == "http://127.0.0.1:8091/v1")
 	_check("save() 写回 VLM 端口", int(out.get("vlm_port", 0)) == 8091)
+	_check("save() 写回 VLM API Key", out.get("vlm_api_key", "") == "sk-vlm-save")
+	_check("save() 写回 VLM API 模型", out.get("vlm_api_model", "") == "gpt-4o-mini")
+	_check("save() 写回 VLM 本地回退开关", out.get("vlm_local_fallback", true) == false)
+	_check("save() 写回 OCR 模式", out.get("ocr_mode", "") == "api")
 	_check("save() 写回人格化开关", out.get("persona_enabled", true) == false)
 	_check("save() 写回关系称呼开关", out.get("persona_relationship_enabled", false) == true)
 	_check("save() 写回关系称呼名", out.get("persona_address_name", "") == "搭档")
@@ -615,6 +692,66 @@ func _run() -> void:
 	ne3.think_mode = 0
 	_check("每改一次各推一次（共 4 次；两者都走同一条 setter → _push_settings 通道）", ne3.pushes == 4)
 	ne3.free()
+
+	# —— 7) 多助手（v4.8.0，v5.0.9 起三位）：注册表 / 配置覆盖 / 保存不污染 Azure 全局值 ——
+	var profiles := AssistantProfiles.all()
+	_check("注册表有 Azure / Bordeaux / Snowink 三位助手",
+		profiles.size() == 3 and AssistantProfiles.normalize("BORDEAUX") == "bordeaux"
+		and AssistantProfiles.normalize("SNOWINK") == "snowink"
+		and AssistantProfiles.normalize("unknown") == "azure")
+	_check("Bordeaux 默认用自己的模型 / 酒红主题 / 中文女声",
+		str(AssistantProfiles.profile("bordeaux").get("vrm_path")) == "Bordeaux.vrm"
+		and str(AssistantProfiles.profile("bordeaux").get("ui_theme")) == "bordeaux"
+		and str(AssistantProfiles.profile("bordeaux").get("tts_local_voice")) == "中文女")
+	_check("Snowink 默认用自己的模型 / 雨青主题 / 8002 端口",
+		str(AssistantProfiles.profile("snowink").get("vrm_path")) == "Snowink.vrm"
+		and str(AssistantProfiles.profile("snowink").get("ui_theme")) == "snowink_rain"
+		and int(AssistantProfiles.profile("snowink").get("backend_port", 0)) == 8002)
+	_write_raw({"ui_theme": "mist", "vrm_path": "Azure.vrm", "tts_local_voice": "azure",
+		"assistants": {"bordeaux": {"vrm_path": "Bordeaux.vrm", "ui_theme": "bordeaux",
+			"tts_local_voice": "中文女", "tts_pitch": 0.98}}})
+	AzureConfig.set_active_assistant("bordeaux")
+	var cb2 := AzureConfig.load_config(TMP)
+	_check("选 Bordeaux ⇒ VRM / 主题按助手切换",
+		cb2.assistant_id == "bordeaux" and cb2.vrm_path == "Bordeaux.vrm"
+		and cb2.ui_theme == "bordeaux" and cb2.assistant_name == "Bordeaux")
+	_check("选 Bordeaux ⇒ 不再沿用 Azure 的克隆音色",
+		cb2.tts_local_voice == "中文女" and is_equal_approx(cb2.tts_pitch, 0.98))
+	cb2.save()
+	_write_raw(_read_raw())
+	var saved := _read_raw()
+	_check("Bordeaux 保存只写自己的块，不改全局 Azure 主题 / VRM",
+		str(saved.get("ui_theme", "")) == "mist" and str(saved.get("vrm_path", "")) == "Azure.vrm"
+		and str((saved.get("assistants", {}) as Dictionary).get("bordeaux", {}).get("ui_theme", "")) == "bordeaux")
+	AzureConfig.set_active_assistant("azure")
+	var ca2 := AzureConfig.load_config(TMP)
+	_check("选 Azure ⇒ 回到旧配置的雾蓝 / Azure.vrm / azure 克隆音色",
+		ca2.assistant_id == "azure" and ca2.ui_theme == "mist"
+		and ca2.vrm_path == "Azure.vrm" and ca2.tts_local_voice == "azure")
+	# —— 7b) 双后端热切换（v5.0.2）：默认本机 8000 时 Bordeaux 自动用 8001 ——
+	_check("Azure 实际后端仍是 8000", ca2.effective_backend_url() == "http://127.0.0.1:8000")
+	_check("Bordeaux 实际后端自动切到 8001",
+		cb2.effective_backend_url() == "http://127.0.0.1:8001")
+	AzureConfig.set_active_assistant("snowink")
+	var cs2 := AzureConfig.load_config(TMP)
+	_check("Snowink 实际后端自动切到 8002",
+		cs2.effective_backend_url() == "http://127.0.0.1:8002")
+	AzureConfig.set_active_assistant("azure")
+	# 远端 / 自定义端口不改写；assistants.bordeaux.backend_url 可显式覆盖
+	_write_raw({"backend_url": "http://192.168.1.20:8000"})
+	AzureConfig.set_active_assistant("bordeaux")
+	_check("远端后端不被助手端口改写",
+		AzureConfig.load_config(TMP).effective_backend_url() == "http://192.168.1.20:8000")
+	_write_raw({"backend_url": "http://127.0.0.1:8000",
+		"assistants": {"bordeaux": {"backend_url": "http://127.0.0.1:8000"}}})
+	var cb_local := AzureConfig.load_config(TMP)
+	_check("assistants.bordeaux.backend_url 可显式覆盖",
+		cb_local.effective_backend_url() == "http://127.0.0.1:8000")
+	# CLI 锁定值（--backend-url=）只影响本次运行，绝不被助手端口重映射
+	cb_local.cli_locked["backend_url"] = true
+	_check("CLI 锁定的 backend_url 不被重映射",
+		cb_local.effective_backend_url() == "http://127.0.0.1:8000")
+	AzureConfig.set_active_assistant("azure")
 
 	if _fail == 0:
 		print("[config] PASS：", _total, " 项断言全部通过")

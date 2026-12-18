@@ -1,3 +1,5 @@
+## 【跨文件】上游：Main.gd
+## 　　　　　下游：—
 class_name PetMode
 extends Control
 ## 2D 桌面宠物（启动形态）。
@@ -36,6 +38,12 @@ const LOW_NAMES := ["落寞", "烦闷", "烦躁", "失落", "难过", "委屈", 
 const HIGH_NAMES := ["惬意", "愉悦", "兴奋", "开心", "欢喜", "欢腾", "期待", "跃跃欲试", "惊喜", "振奋"]
 const CURIOUS_NAMES := ["跳脱", "好奇", "兴致", "激动"]
 
+## 双助手（v4.8.0）：Main 在 add_child 前写入；默认仍是 Azure。
+var assistant_name := "Azure"
+var assistant_mark := "A"
+var assistant_color := Color(0.33, 0.62, 0.82)
+var pet_texture_path := "res://assets/azure_pet.png"
+
 const REACTIONS := {
 	"high": [
 		"嗯哼，被你摸到了。",
@@ -65,6 +73,7 @@ const REACTIONS := {
 class FxLayer extends Control:
 	var host = null
 
+	## 内层特效层的重绘回调：把绘制工作转发给宿主 PetMode.draw_fx()。
 	func _draw() -> void:
 		if host != null:
 			host.draw_fx(self)
@@ -108,6 +117,7 @@ var _t := 0.0
 var _particles: Array[Dictionary] = []
 var _ripples: Array[Dictionary] = []
 
+## Godot 回调：铺满父级、整体忽略鼠标，装上纸感主题后建整棵桌宠 UI 并开启每帧处理。
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -116,6 +126,7 @@ func _ready() -> void:
 	_build()
 	set_process(true)
 
+## 建桌宠的五层结构：气泡 → 立绘 → 名牌 → 特效层 → 右键菜单（加入顺序即层级）。
 func _build() -> void:
 	# ① 气泡：纸签样式，跟在贴图上方；初始不显示
 	_bubble = PanelContainer.new()
@@ -135,7 +146,7 @@ func _build() -> void:
 	vb.add_theme_constant_override("separation", 3)
 	_bubble.add_child(vb)
 	_bubble_who = Label.new()
-	_bubble_who.text = "Azure"
+	_bubble_who.text = assistant_name
 	_bubble_who.add_theme_font_size_override("font_size", 10)
 	_bubble_who.add_theme_color_override("font_color", GufengTheme.CINNABAR)
 	_bubble_who.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -160,7 +171,7 @@ func _build() -> void:
 	add_child(_pet_anchor)
 
 	_pet_tex = TextureRect.new()
-	_pet_tex.texture = load("res://assets/azure_pet.png")
+	_pet_tex.texture = _pet_texture()
 	_pet_tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_pet_tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_pet_tex.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -192,7 +203,7 @@ func _build() -> void:
 	_online_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	nb.add_child(_online_dot)
 	_mood_chip = Label.new()
-	_mood_chip.text = "Azure · 平静"
+	_mood_chip.text = assistant_name + " · 平静"
 	_mood_chip.add_theme_font_size_override("font_size", 12)
 	_mood_chip.add_theme_color_override("font_color", GufengTheme.INK_SOFT)
 	_mood_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -208,6 +219,7 @@ func _build() -> void:
 	# ⑤ 右键菜单：最后加入，保证压在贴图与气泡之上
 	_build_menu()
 
+## 建右键菜单：徽标 + 五个功能项 + 静音 / 退出 + 一行操作提示，初始隐藏。
 func _build_menu() -> void:
 	_menu = PanelContainer.new()
 	_menu.name = "PetMenu"
@@ -229,16 +241,17 @@ func _build_menu() -> void:
 	seal.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	head.add_child(seal)
 	var seal_lbl := Label.new()
-	seal_lbl.text = "亚"
+	seal_lbl.text = assistant_mark
 	seal_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	seal_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	seal_lbl.add_theme_font_size_override("font_size", 16)
 	seal_lbl.add_theme_color_override("font_color", GufengTheme.ON_ACCENT)
 	seal.add_child(seal_lbl)
 	var title := Label.new()
-	title.text = "Azure · 桌宠"
+	title.text = assistant_name + " · 桌宠"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.add_theme_font_size_override("font_size", 14)
+	title.add_theme_font_override("font", GufengTheme.display_font())
+	title.add_theme_font_size_override("font_size", 15)
 	title.add_theme_color_override("font_color", GufengTheme.INK)
 	head.add_child(title)
 	var close := Button.new()
@@ -264,7 +277,7 @@ func _build_menu() -> void:
 		peek_requested.emit())
 
 	var talk := _menu_button(vb, "陪我聊两句")
-	talk.tooltip_text = "让 Azure 结合当前情绪与记忆主动说一句"
+	talk.tooltip_text = "让 %s 结合当前情绪与记忆主动说一句" % assistant_name
 	talk.pressed.connect(func():
 		close_menu()
 		talk_requested.emit())
@@ -300,6 +313,7 @@ func _build_menu() -> void:
 	vb.add_child(hint)
 	_refresh_mute_text()
 
+## 造一个菜单按钮（188×34）：primary 用印章实心样式，其余用常规纸面按钮。
 func _menu_button(parent: Node, text: String, primary := false) -> Button:
 	var b := Button.new()
 	b.text = text
@@ -312,6 +326,7 @@ func _menu_button(parent: Node, text: String, primary := false) -> Button:
 	parent.add_child(b)
 	return b
 
+## 在容器里插一条 1px 的墨色分隔线。
 func _rule(parent: Node) -> void:
 	var r := ColorRect.new()
 	r.color = Color(GufengTheme.INK, 0.20)
@@ -321,13 +336,27 @@ func _rule(parent: Node) -> void:
 
 # ================= 对外状态 =================
 
+## 有立绘用立绘；没有就生成一块与助手主色一致的占位图（Bordeaux 暂无 2D 立绘）。
+func _pet_texture() -> Texture2D:
+	if pet_texture_path.strip_edges() != "" and ResourceLoader.exists(pet_texture_path):
+		var t := load(pet_texture_path) as Texture2D
+		if t != null:
+			return t
+	var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	img.fill(Color(assistant_color, 0.0))
+	for y in 16:
+		var c := assistant_color.lightened(0.16).lerp(assistant_color.darkened(0.20), float(y) / 15.0)
+		for x in 16:
+			img.set_pixel(x, y, c)
+	return ImageTexture.create_from_image(img)
+
 ## 显示一句气泡。`secs<=0` 时按字数自动定时；正在朗读时由 Main 调 `set_speaking` 延长。
-func show_bubble(text: String, secs := 0.0, who := "Azure") -> void:
+func show_bubble(text: String, secs := 0.0, who := "") -> void:
 	var clean := str(text).strip_edges()
 	if clean == "":
 		return
 	_bubble_text = clean
-	_bubble_who.text = who
+	_bubble_who.text = who if who.strip_edges() != "" else assistant_name
 	_bubble_label.text = clean
 	_bubble_label.visible_ratio = 0.0
 	_thinking = false
@@ -342,12 +371,14 @@ func show_bubble(text: String, secs := 0.0, who := "Azure") -> void:
 	queue_redraw()
 
 ## 思考占位：不自动消失（等真实台词 / busy=false 收口）
-func show_thinking(text := "Azure 思考中…") -> void:
+func show_thinking(text := "") -> void:
+	var line := text if text.strip_edges() != "" else assistant_name + " 思考中…"
 	if _bubble.visible and _thinking:
 		return
-	show_bubble(text, 60.0)
+	show_bubble(line, 60.0)
 	_thinking = true
 
+## 若气泡还停在「思考中」就收掉；真实台词已经顶上时不动。
 func clear_if_thinking() -> void:
 	if not _thinking:
 		return
@@ -363,6 +394,7 @@ func set_speaking(on: bool) -> void:
 	elif _bubble.visible and not _thinking:
 		_bubble_until = Time.get_ticks_msec() + 2400
 
+## 写入三维情绪（v / c / a 各自夹到 0..1）与情绪名，刷新名牌文字并重绘光环。
 func set_mood(p: Dictionary) -> void:
 	_mood_name = str(p.get("name", _mood_name))
 	_mood_v = clampf(float(p.get("v", _mood_v)), 0.0, 1.0)
@@ -371,6 +403,7 @@ func set_mood(p: Dictionary) -> void:
 	_refresh_mood_text()
 	queue_redraw()
 
+## 后端连接状态：在线点换品牌色，名牌 tooltip 换成 note（为空则用默认连接文案）。
 func set_online(on: bool, note := "") -> void:
 	_online = on
 	if _online_dot != null:
@@ -380,16 +413,20 @@ func set_online(on: bool, note := "") -> void:
 		_name_plate.tooltip_text = note if note != "" else ("后端已连接" if on else "后端未连接")
 	_refresh_mood_text()
 
+## 设置静音态并刷新菜单按钮文字（只改显示，真正关语音由 Main 负责）。
 func set_muted(m: bool) -> void:
 	_muted = m
 	_refresh_mute_text()
 
+## 当前是否静音（Main 查询 / 同步菜单用）。
 func is_muted() -> bool:
 	return _muted
 
+## 右键菜单是否展开（Main 据此避免点穿菜单）。
 func is_menu_open() -> bool:
 	return _menu != null and _menu.visible
 
+## 在 pos 处打开菜单（已经开着则收起）；尺寸取最小尺寸并夹进窗口范围。
 func open_menu(pos: Vector2) -> void:
 	if _menu == null:
 		return
@@ -401,10 +438,12 @@ func open_menu(pos: Vector2) -> void:
 	_menu.position = clamp_menu_position(pos, _menu.size, size)
 	_menu.queue_redraw()
 
+## 收起右键菜单（改的是可见性，不销毁节点）。
 func close_menu() -> void:
 	if _menu != null:
 		_menu.visible = false
 
+## 摸头反馈：脸红 + 爱心 + 弹跳；360ms 内连点按双击处理（多两颗心并加一圈涟漪）。
 func play_pat_effect() -> void:
 	var now := Time.get_ticks_msec()
 	var double := now - _last_click_ms < 360
@@ -447,6 +486,7 @@ func play_actions(acts: Array) -> void:
 
 # ================= 拖动 / 点击 =================
 
+## 立绘的鼠标输入：右键开菜单；左键按住拖动搬窗口，松手时没拖动就算一次「摸头」。
 func _on_pet_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
@@ -478,6 +518,7 @@ func _on_pet_input(event: InputEvent) -> void:
 		_drag_tilt = clampf(float(d.x) / 220.0, -0.18, 0.18)
 		accept_event()
 
+## 全局输入：菜单开着时点菜单外的任意处收起，并吃掉这次点击。
 func _input(event: InputEvent) -> void:
 	if not is_visible_in_tree() or _menu == null or not _menu.visible:
 		return
@@ -487,6 +528,7 @@ func _input(event: InputEvent) -> void:
 			close_menu()
 			get_viewport().set_input_as_handled()
 
+## 恢复桌宠窗口位置：读 user://pet_window.cfg，没有则贴当前屏幕右下角，最后夹进可用区域。
 func restore_window_position() -> void:
 	var c := ConfigFile.new()
 	var ok := c.load("user://pet_window.cfg") == OK
@@ -502,6 +544,7 @@ func restore_window_position() -> void:
 	pos.y = clampi(pos.y, scr.position.y, max_y)
 	DisplayServer.window_set_position(pos)
 
+## 把当前窗口位置写进 user://pet_window.cfg（保留其他键；headless 下不写）。
 func save_window_position() -> void:
 	if DisplayServer.get_name() == "headless":
 		return
@@ -514,6 +557,7 @@ func save_window_position() -> void:
 
 # ================= 绘制 =================
 
+## 每帧：算呼吸 / 摇摆与拖动倾斜、推进粒子、到点收气泡，并让本体与特效层重绘。
 func _process(delta: float) -> void:
 	_t += delta
 	var bob := sin(_t * 1.6) * 2.0
@@ -539,6 +583,7 @@ func _process(delta: float) -> void:
 		_bubble_text = ""
 		queue_redraw()
 
+## 推进爱心 / 星屑与涟漪的年龄和位移，超过寿命的直接丢弃。
 func _update_particles(delta: float) -> void:
 	var keep: Array[Dictionary] = []
 	for p in _particles:
@@ -555,6 +600,7 @@ func _update_particles(delta: float) -> void:
 			keep_r.append(r)
 	_ripples = keep_r
 
+## 程序化绘制：脚下随情绪变色、随唤醒度呼吸的光环，以及气泡下沿的小尾巴。
 func _draw() -> void:
 	# 脚下情绪光环：颜色随愉悦度 / 好奇度变化，呼吸幅度随唤醒度
 	var col := mood_color(_mood_v, _mood_c, _mood_a)
@@ -576,6 +622,7 @@ func _draw() -> void:
 			Vector2(bx, by + 9.0),
 		]), fill)
 
+## 画特效层：脸红双颊、爱心 / 星屑粒子、涟漪圆环，透明度随剩余寿命衰减。
 func draw_fx(c: CanvasItem) -> void:
 	# 脸红：两张脸颊（贴图里脸在偏左上，按比例落在脸上）
 	if _blush > 0.01:
@@ -613,6 +660,7 @@ func draw_fx(c: CanvasItem) -> void:
 		rcol.a *= (1.0 - k) * 0.55
 		c.draw_arc(rp, rr, 0.0, TAU, 32, rcol, 2.0, true)
 
+## 算心形的 20 点多边形：以 center 为中心，s 控制大小。
 func heart_points(center: Vector2, s: float) -> PackedVector2Array:
 	var pts := PackedVector2Array()
 	var n := 20
@@ -623,6 +671,7 @@ func heart_points(center: Vector2, s: float) -> PackedVector2Array:
 		pts.append(center + Vector2(x, y) * (s / 16.0))
 	return pts
 
+## 生成 n 颗爱心粒子（向斜上方随机抛出），总数超过 28 时从最旧的开始丢。
 func _spawn_hearts(n: int) -> void:
 	var sz := PET_BOX.size
 	for i in n:
@@ -641,6 +690,7 @@ func _spawn_hearts(n: int) -> void:
 	while _particles.size() > 28:
 		_particles.pop_front()
 
+## 生成 n 颗菱形星屑粒子；color 透明时改用品牌蓝。
 func _spawn_sparkles(n: int, color := Color(0, 0, 0, 0)) -> void:
 	var col := color
 	if col.a <= 0.0:
@@ -657,6 +707,7 @@ func _spawn_sparkles(n: int, color := Color(0, 0, 0, 0)) -> void:
 			"color": col,
 		})
 
+## 生成一圈涟漪：从 radius 起向外扩散 46px，0.8 秒内淡出。
 func _spawn_ripple(pos: Vector2, radius: float) -> void:
 	_ripples.append({
 		"pos": pos,
@@ -668,6 +719,7 @@ func _spawn_ripple(pos: Vector2, radius: float) -> void:
 
 # ================= 布局 / 文案（纯函数，门卫可测） =================
 
+## 按当前文本量重算气泡高度（夹在 64〜BUBBLE_MAX_H），并同步气泡的上下偏移。
 func _relayout_bubble() -> void:
 	if _bubble == null:
 		return
@@ -684,19 +736,22 @@ func _relayout_bubble() -> void:
 	_bubble.offset_top = BUBBLE_TOP
 	_bubble.offset_bottom = BUBBLE_TOP + h
 
+## 刷新名牌文字：离线显示「离线」，在线显示「名字 · 情绪名」并把三维数值写进 tooltip。
 func _refresh_mood_text() -> void:
 	if _mood_chip == null:
 		return
 	if not _online:
-		_mood_chip.text = "Azure · 离线"
+		_mood_chip.text = assistant_name + " · 离线"
 		return
-	_mood_chip.text = "Azure · " + _mood_name
+	_mood_chip.text = assistant_name + " · " + _mood_name
 	_name_plate.tooltip_text = mood_summary(_mood_v, _mood_c, _mood_a, _mood_name)
 
+## 静音按钮文字跟随 _muted：未静音显示「静音」，已静音显示「取消静音」。
 func _refresh_mute_text() -> void:
 	if _mute_btn != null:
 		_mute_btn.text = "取消静音" if _muted else "静音"
 
+## 情绪名 → 反应分组（low / high / curious）；名字未收录时退回按愉悦度 v 分档。
 static func mood_band(name: String, v := 0.5) -> String:
 	if name in LOW_NAMES:
 		return "low"
@@ -710,6 +765,7 @@ static func mood_band(name: String, v := 0.5) -> String:
 		return "high"
 	return "calm"
 
+## 取某分组的摸头台词；分组未知时回落 calm 那一组。
 static func reaction_lines(band: String) -> Array:
 	return REACTIONS.get(band, REACTIONS["calm"]) as Array
 
@@ -730,17 +786,21 @@ static func mood_color(v: float, c: float, a: float) -> Color:
 	var warm := GufengTheme.OCHRE.lerp(cool, 1.0 - cc * 0.35)
 	return warm.lerp(cool, clampf(0.55 + aa * 0.3, 0.0, 1.0))
 
+## 三维数值 + 情绪名 → 名牌 tooltip 文案（各值夹到 0..1，名字为空用「平静」）。
 static func mood_summary(v: float, c: float, a: float, name: String) -> String:
 	return "%s · 愉悦 %.2f · 好奇 %.2f · 唤醒 %.2f" % [
 		name if name != "" else "平静", clampf(v, 0.0, 1.0), clampf(c, 0.0, 1.0), clampf(a, 0.0, 1.0)]
 
+## 按字数算气泡停留秒数：2.5 + 0.075×字数，夹在 3〜9 秒。
 static func bubble_ttl(text: String) -> float:
 	return clampf(2.5 + float(text.length()) * 0.075, 3.0, 9.0)
 
+## 把菜单左上角夹进窗口内（四周留 MENU_MARGIN）；窗口比菜单还小时取边距值。
 static func clamp_menu_position(pos: Vector2, menu_size: Vector2, win_size: Vector2) -> Vector2:
 	var mx := maxf(MENU_MARGIN, win_size.x - menu_size.x - MENU_MARGIN)
 	var my := maxf(MENU_MARGIN, win_size.y - menu_size.y - MENU_MARGIN)
 	return Vector2(clampf(pos.x, MENU_MARGIN, mx), clampf(pos.y, MENU_MARGIN, my))
 
+## 拖动距离不超过 DRAG_CLICK_MAX 时视为「点击」（摸头）而不是拖动。
 static func is_pet_click(drag_distance: float) -> bool:
 	return drag_distance <= DRAG_CLICK_MAX

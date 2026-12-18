@@ -10,6 +10,9 @@
 
 ``schedule_chat_enabled=false`` 时调用方直接跳过本模块（与旧行为逐字一致）。
 """
+# 【跨文件】上游：main.py ｜ 下游：schedule.py ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import asyncio
 import datetime
@@ -52,8 +55,15 @@ _TASK_CUE = re.compile(
 _REFINE_CUE = re.compile(
     r"(就是|叫|名叫|改成|改到|换成|补充|其实|参加|课|班|活动|演出|聚会)", re.I)
 
+# 明确的「帮我记」请求（v5.3.2）：模型偶尔会自相矛盾——items 已经正确列出条目，
+# 顶层却写 schedule=false（实测 Snowink 把「明天 19:00-20:00 有个活动，你帮我记一下」漏记）。
+# 玩家亲口让记 / 提醒且句子里有时间线索时，以 items 为准，不再被 false 一票否决。
+_RECORD_CUE = re.compile(
+    r"(帮我记|帮忙记|记一下|记下|记住|记进|记到|帮我安排|安排一下|排一下|提醒我|别忘了)", re.I)
+
 
 def _clip(text, limit=TITLE_MAX):
+    """压掉多余空白并按字符数截断；真截了才加省略号，``limit <= 0`` 返回空串。"""
     s = " ".join(str(text or "").split())
     if limit <= 0:
         return ""
@@ -110,24 +120,33 @@ def _json_object(text):
     return {}
 
 
-def _pick_items(data):
-    """从判断结果里取条目：``schedule=false`` 一律不排。"""
+def _pick_items(data, text=""):
+    """从判断结果里取条目；``schedule=false`` 默认不排。
+
+    v5.3.2：模型偶尔输出自相矛盾的结果——顶层写了 ``schedule=false``，但 ``items`` 里
+    已经正确列出「明天 19:00 的活动」。玩家明确说「帮我记一下 / 提醒我」且句子里有时间
+    线索时，以 items 为准；其余情况仍尊重 false（例如「明天好忙」不能因为模型顺手列了
+    一条就被排进日程）。
+    """
     if not isinstance(data, dict):
         return []
     sched = data.get("schedule")
-    if isinstance(sched, bool) and not sched:
-        return []
+    items = []
     if isinstance(sched, list):
-        return sched
-    if isinstance(sched, dict) and isinstance(sched.get("items"), list):
-        return sched["items"]
-    items = data.get("items")
-    if isinstance(items, list):
-        return items
-    for key in ("events", "tasks", "schedule_items"):
-        if isinstance(data.get(key), list):
-            return data[key]
-    return []
+        items = sched
+    elif isinstance(sched, dict) and isinstance(sched.get("items"), list):
+        items = sched["items"]
+    if not items:
+        for key in ("items", "events", "tasks", "schedule_items"):
+            if isinstance(data.get(key), list):
+                items = data[key]
+                break
+    if isinstance(sched, bool) and not sched:
+        if items and _RECORD_CUE.search(str(text or "")) and _TIME_CUE.search(str(text or "")):
+            print("[Schedule] 模型写成 schedule=false 但已列出 %d 条，按「帮我记」采纳" % len(items))
+            return items
+        return []
+    return items
 
 
 def _drop_past(items, now):
@@ -147,7 +166,7 @@ def _drop_past(items, now):
     return out
 
 
-async def extract(llm, text, now=None, context_text="", candidates=None):
+async def extract(llm, text, now=None, context_text="", candidates=None, assistant_name="Azure"):
     """判断并抽取聊天里的日程；返回 ``schedule.normalize_items`` 形状的列表。
 
     - ``candidates``：现有可细化的日程（``refine_candidates`` 的输出）。给进提示词后，
@@ -185,11 +204,11 @@ async def extract(llm, text, now=None, context_text="", candidates=None):
                       + "\n".join(cand_rows[:8]) + "\n")
     ctx = _clip(context_text, 300)
     prompt = (
-        "你是桌面助手 Azure 的日程判断器。判断玩家这句话里有没有**他自己要做的、"
+        "你是桌面助手 %s 的日程判断器。判断玩家这句话里有没有**他自己要做的、"
         "值得记进日程的事**。\n"
         "只有同时满足才排：① 玩家明确说出了自己的安排 / 约定 / 任务 / 截止 / 需要提醒的事；"
         "② 这件事还没发生，或正在进行但还需要后续完成。\n"
-        "不要排：闲聊、感受、假设（“如果我明天…”）、玩笑、问 Azure 自己的事、"
+        "不要排：闲聊、感受、假设（“如果我明天…”）、玩笑、问 %s 自己的事、"
         "已经过去的活动、别人的事、泛泛的愿望。"
         "玩家只说“明天好忙”这类情绪、没有具体事项时，也不要排。\n"
         "① 玩家只说了有个活动 / 要卖个东西、还没说时间，也要排：title 按原话概括，"
@@ -197,6 +216,9 @@ async def extract(llm, text, now=None, context_text="", candidates=None):
         "② 如果这句话是在**补充 / 细化**下面的已有日程（把「卖东西」说得更具体、"
         "给「活动」补上时间和名字），填 refine_id，不要另建重复条目；"
         "没有对应条目时 refine_id 写 null。\n"
+        "③ 玩家对你说「你帮我记一下 / 提醒我」时，是在让你记录**他的**安排，不是问你自己的事；"
+        "只要句子里有日期、时间或具体事项，就必须判 schedule=true。"
+        "事项名称笼统（「有一个活动」「有个事」）不是判 false 的理由，title 用原话概括即可。\n"
         "今天是 %s（%s）。相对日期（今天/明天/后天/下周X）请换算成真实日期；"
         "不要编造日期、地点、时长、人物。\n"
         "%s"
@@ -211,13 +233,17 @@ async def extract(llm, text, now=None, context_text="", candidates=None):
         '"location": "可选", "priority": "0-100 的整数", '
         '"duration_min": "预计分钟数", "deadline": "YYYY-MM-DD HH:MM" 或 null, '
         '"refine_id": "要细化的条目的整数 id 或 null", "notes": "可选"}]}\n'
+        "items 非空时 schedule 必须是 true，不要输出「schedule=false 却列了 items」的"
+        "自相矛盾结果。\n"
         "日期和时间只按玩家原话写：有原话日期短语就填 relative_date，不要自己心算；"
         "只有日期没有时刻也可以；只说“提醒我记一下”但没给日期时间时，date/time 都写 null。\n"
         "同一句话里有多个不同的日期 / 时刻事项时，分别输出多个 item，不要只保留其中一个；"
         "“明天早上有 X 活动 / 课程 / 会议”这种带明确时间的固定安排，也算玩家的安排，"
         "与“我打算 / 我要去”的个人计划一起列出。\n\n"
         "%s玩家的这一句：「%s」"
-    ) % (ref.strftime("%Y-%m-%d"), "周" + "一二三四五六日"[ref.weekday()],
+    ) % (str(assistant_name or "Azure"),
+         ref.strftime("%Y-%m-%d"), "周" + "一二三四五六日"[ref.weekday()],
+         str(assistant_name or "Azure"),
          cand_block,
          ("最近对话（只作理解，不要重复排已经排过的）：\n%s\n" % ctx) if ctx else "",
          raw_text)
@@ -233,8 +259,10 @@ async def extract(llm, text, now=None, context_text="", candidates=None):
         print("[Schedule] 聊天日程判断失败（已忽略）：%s" % (str(e) or type(e).__name__))
         return []
     data = _json_object(out)
-    raw_items = _pick_items(data)
+    raw_items = _pick_items(data, raw_text)
     if not raw_items:
+        # v5.1.2 诊断：模型说「不排」还是输出坏了？日志里留一眼原文。
+        print("[Schedule] 模型未给出条目：%s" % _clip(str(out or ""), 160).replace("\n", " "))
         return []
     # 细化目标必须在这份候选里（``candidates is None`` 表示调用方没提供候选、旧口径不校验）。
     # 模型偶尔会把别的日程 id / 课程 id 抄进 refine_id，若直接落库会改错条目——这里先归零。

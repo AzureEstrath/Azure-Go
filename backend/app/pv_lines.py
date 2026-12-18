@@ -22,9 +22,17 @@
 "c": {…, diff_from_a, diff_from_b} | None, "drop": float}``；``drop`` ＝ A 与 B 的胜率差
 （取绝对值；``b`` 为 ``None`` 时 ``0.0``）。
 """
+# 【跨文件】上游：agent.py ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 
 def _as_int(v, default):
+    """脏值安全的 ``int``：转不出来（``None`` / 字符串 / 脏替身）一律退回 ``default``。
+
+    本模块是**零引擎调用的纯函数**，但输入来自引擎 JSON（字段可能缺失 / 是字符串），
+    所以每个数值都先过这里——绝不因为一条脏候选把整次预测线提取抛掉。
+    """
     try:
         return int(v)
     except (TypeError, ValueError):
@@ -32,6 +40,7 @@ def _as_int(v, default):
 
 
 def _as_float(v, default):
+    """脏值安全的 ``float``；``moveInfos`` 里的 ``winrate`` / ``scoreLead`` 都走它。"""
     try:
         return float(v)
     except (TypeError, ValueError):

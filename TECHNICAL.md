@@ -86,7 +86,87 @@
 > 玩家已说过偏好时删掉句尾「你呢」这类空洞反问。**
 > **v4.7.0：考试复习规划（owner=azure + plan_group，避开已有日程、范围未知只问一次、整组可取消）
 > 与 FP-Growth 关联挖掘（日程类别弱偏好 + 记忆常见搭配软提示，支持度 / 置信度 / 提升度门槛）。**
-> 最后更新：2026-11-01。
+> **v4.8.0：双助手——启动选择页；Azure / Bordeaux 各自 VRM、酒红暗金主题、默认音色与独立人设；
+> 后端按 `COMPASSISTANT_ASSISTANT` 一次服务一位，情绪 / 记忆 / 日程 / 棋谱 / 定式进度按助手分库。**
+> **v4.9.0：UI 重设计（品牌暖纸 / 编辑部排版 / Poppins·Lora display 字体）+ VRoid 漫画滤镜
+> （`game/shaders/manga_filter.gdshader`，CanvasLayer 0 只覆盖 3D）+ 另一位助手近况
+> （`app/cross_assistant.py`：只读元数据、活动指纹去重、情绪阈值与冷却，绝不读对方聊天 / 记忆 / 日程）。**
+> **v5.0.0：五套主题全量提亮（暖杏 / 宣纸 / 瓷白 / 夜航 / 香槟），默认瓷白主面板改为纯白；
+> 标题条 / 聊天层改用随主题明暗的语义 token；启动选择页改为 800×620 横向档案卡 + 自适应窗口 +
+> 滚动兜底，Bordeaux 接入 2D 头像；漫画滤镜改为明亮版（保留原色、纸白更亮、弱化墨线 / 网点）。
+> 新增 `test_theme.gd` 的 WCAG 对比度门卫，并修复深色主题浅底浅字、侧栏收起阴影竖带与设置
+> 面板小窗裁切。**
+> **v5.0.1：漫画滤镜改为清晰线稿版（白底 / 1px 细墨线 / 保留原色，去网点与 mipmap 模糊）；
+> 启动选择页用人物上半身图做右侧渐显背景；双助手切换增加 `/api/health` 身份核对，
+> 修掉「A 显示 B 的聊天记录」竞态与 `[[mood:...]]` 标记泄漏。**
+> **v5.0.2：选择页人物背景资源改为 `load()` 失败时直读 PNG（未 import 也能显示）；
+> 卡片宽度 <560px 自动切紧凑布局（编号 / 人物背景 / 右侧药丸隐藏，启动提示移到正文下方），
+> 360px 编辑器嵌入窗口不再裁切；右键旋转视角时化身注视玩家相机眼睛高度并在旋转后锁定 1 秒；
+> 新增人物自发光 `avatar_glow`（0..1，设置面板 / 右侧抽屉滑块，只叠 VRM emission）；
+> 另一位助手即使没有近况记录也会报出姓名与存在，启动 + 每次聊天后触发元数据观察。
+> 服务启动默认不等 CosyVoice（原来最多 300 秒）；后端改为**双实例热切换**（Azure 8000 /
+> Bordeaux 8001 同时常驻，前端 `effective_backend_url()` 按助手选端口），切换不再杀进程重启；
+> 选择页 / 桌宠不再显示「正在切换到 X…」小字。
+> **对局反馈**：`_speak_own_turn` 先提交落子并推 `state`，再发 `ai_move` / `speech`，棋子不再等 TTS；
+> 前端 `ai_move` 立即显示并刷新「第 N 手 · 刚落谁 · 轮到谁 / 她正在思考」；布局前 10 手隐藏胜率 /
+> 目差，前 8 手提示词只谈方向、不评价好坏。
+> **语音默认静音**：`tts_enabled=false`；右侧 ⚙ 与桌宠「预制音」热切换，客户端把 `tts_enabled` /
+> `tts_mode` 推到 `/api/config`，关闭时后端零合成、不发 `speech`。（v5.0.9 起朗读开关移到选择页
+> 「通用设置」，`Main` 不再二次询问。）
+> **共享日程 + 网页**：`main._schedule_shared_items` 合并 `data/life.db` 与 `data/bordeaux/life.db`，
+> 按日期 / 时段 / 标题去重并加 `assistant_name` / `editor`；`schedule_export.py` 在资料处理 / 排班 /
+> 状态 / 反馈后写 `schedule.json` + `messages.json` 到 `schedule_site_dir`（默认
+> `<repo>\site`，网页已并入仓库），网页按 `[Azure]` / `[Bordeaux]` 标签显示并带留言板。
+> B 在共享表里对 A 的条目点完成 / 推迟、或取消 A 的复习组时，按 id / group **回退到真正
+> 持有它的生产库**；`_sync_public_site` 只允许 `backend/data` 下的两张生产库导出，测试注入的
+> 临时 LifeStore 一律跳过，避免跑测试把单条测试日程写进用户网页。
+> **B 的差异化**：`EmotionModel` 用更高的事件幅度、`aesthetics.BASELINE_BORDEAUX` 更明快 / 热闹 /
+> 新奇；人设改为「外表端庄、反差萌、直白可爱、小太阳、有一点呆萌但棋上不糊涂」，主动搭话 / 窥屏 /
+> 总结 / 复盘语气按助手分流。**KataGo 视角**：部署 cfg 固定
+> `reportAnalysisWinratesAs = SIDETOMOVE`，与 `to_black_perspective` 的换边规则一致；服务预热补全
+> `boardXSize / boardYSize / rules / komi / includeOwnership`，不再卡在 `warming`。
+> **v5.0.3：本地模型可用性**：`/api/health` 增 `llm_ok`（0.4s TCP 探活、缓存 15s），
+> 桌宠聊天面板据此提示「本地模型未就绪，正在自动重试」。（当时的 `tools/llm_watchdog.py`
+> 已删除：会留孤儿进程，LLM 改由 `dev_local.ps1` / 下次启动拉起。）
+> **工具调用原文不进气泡**：情绪小调用改走纯文本（不再强制 `tool_choice`），
+> `llm_chain.content_text_of` / `speech_text` / `PetView._clean_chat_text` 三层整段剥掉
+> `<tool_call>…</tool_call>`。**启动询问改纸感对话框**：`ChoiceDialog.gd` 取代原生
+> `ConfirmationDialog`（语音朗读 / 等待 CosyVoice），窄窗口不裁字。
+> **v5.0.5：聊天只会回兜底台词**：兜底句被当成正常发言写进历史 / 记忆后，模型会照抄，
+> 形成「越聊越只会说兜底句」的自增强循环（Bordeaux 尤其明显）。现在兜底句一律判失败、
+> 不入历史 / 记忆；`load_recent_chat_history` 与 `_long_term` 注入前都会清掉旧库里的残留；
+> 复读时摘掉锚点重答一次。**双后端抢单槽位**：保持 `-c 8192 -np 1`（实测 `-np 2` 在 ROCm + MoE
+> 上单条延迟 45 秒以上），改成聊天拿不到台词时 0.5 秒后重试一次。**后端日志**改用 `python -u`。
+> 最后更新：2026-11-08。
+>
+> **v5.0.9：第三位助手 Snowink（雪墨）**——`AssistantProfiles` 注册表扩到三位（`azure` / `bordeaux` /
+> `snowink`），独立 `Snowink.vrm`、素白 / 雨青主题、`backend/data/snowink/` 五库与 8002 端口；
+> 人设「桌面伴侣为主、围棋为辅」，提示词小标题与另两位严格对称，`prompts.guard_identity_reply`
+> 在出话后纠正身份串味；网页留言按助手口吻 + 当前情绪 + 上一条留言间隔生成（`prompts.web_note`，零 LLM）。
+> **漫画滤镜整体移除**：`game/shaders/manga_filter.gdshader`、`manga_filter_enabled` 配置键、
+> 设置抽屉开关与 `--manga` / `--no-manga` CLI 全部删除，旧配置键在 `AzureConfig.save()` 中 `erase`；
+> **头像与嘴型**：三张 `*_pet.png` 统一 512×512 且角色内容左下对齐（Snowink 用 `Snowink2.0` 去绿底版）；
+> `AzureAvatar._update_baseline` 改为闭嘴基线（`Fcl_MTH_Neutral + Fcl_MTH_Up`），后端情绪层的
+> `Fcl_ALL_Fun/Joy/Surprised` 经 `MOOD_PART_MAP` 拆成眼 / 眉 / 嘴小幅度分量，张嘴类一次性表情按
+> `AssistantProfiles.mouth_open_scale` 缩放（Snowink = 0.4，摸头笑不再张大嘴）；
+> **通用设置前移**：界面主题 / 自发光 / 思考模式 / 语音朗读 / LLM / 窥屏集中到启动选择页的
+> 「通用设置」浮层（`GeneralSettings.gd`，只写 config.json、不拉服务），`Main` 不再开局自动弹
+> 「出发前的准备」、也不再二次询问朗读；`--setup` 仅作截图调试入口。
+>
+> **v5.1.7：情景记忆检索按「召回 → 游走 → 打分 → 注入」四步重做**——向量 / 关键词先取前 20，
+> 再沿情景-实体图最多走 4 步、最多补 30 个事件节点；只保留 active 事件节点并按
+> `0.65×相关 + 0.20×新鲜 + 0.15×重要` 打分；得分最高的 5 条带相对时间（「21天前」）以系统
+> 提示词口吻悄悄注入，旧扁平记忆降为 ≤2 条 / 160 字的「长期印象」补充。相关项里含 10% 情绪
+> 一致；新鲜度前 7 天不衰减、之后 `e^(-(天-7)/30)`，留存低于 0.20 只休眠、不物理删除。
+> 同时补：旧情景实体边回填、助手名等「枢纽实体」不参与游走、情绪 DBSCAN 轻聚类、四层语言欲望。
+> 参考 MaiBot / Generative Agents / Mem0 / A-MEM / Graphiti-Zep / MemoryBank 的公开方法，
+> 落地差异见 §6.11。
+>
+> **v5.2.0：第二个娱乐功能「深海科考」**——桌宠侧栏进入，邀请 1~3 位助手组成 2~4 人局；
+> 规则引擎移植 HeartOfMariana（`rules` / `map_model` / `game_state` / `ai` 四个 RefCounted
+> 脚本，无 UI 依赖）；助手回合先等 1.4~3.8 秒，再由各自后端从规则脚本算出的候选行动里选一个，
+> LLM 超时 / 失败回退推荐解；局内群聊按「@ 必答 + 概率 + 冷却 + 最多 2 人」调度；
+> 新增 `/api/boardgame/{health,decide,say}`。详见 §6.12。
 
 ---
 
@@ -139,7 +219,7 @@ Azure · 围棋陪练是一个 **本地优先的 AI 围棋陪练**：
 | 前端 `game/scripts` | 约 16,900 行 GDScript |
 | 后端测试 | 1192 个用例（53 个测试文件） |
 | KataGo 服务测试 | 36 个用例 |
-| 前端 headless 测试 | 20 个脚本 |
+| 前端 headless 测试 | 23 个脚本 |
 
 ---
 
@@ -173,7 +253,7 @@ Azure · 围棋陪练是一个 **本地优先的 AI 围棋陪练**：
 | 进程 | 默认端口 | 启动方 | 职责 |
 | --- | --- | --- | --- |
 | Godot 客户端 | — | 玩家 / `dev_local.ps1` | 渲染、输入、播放语音与音效 |
-| 后端 FastAPI | 8000 | `backend/run_server.bat` / `dev_local.ps1` | 唯一编排权威：REST + `/ws` |
+| 后端 FastAPI | 8000（Azure）/ 8001（Bordeaux） | `backend/run_server.bat` / `dev_local.ps1` | 唯一编排权威：REST + `/ws`；两位助手各一实例，前端按助手选端口 |
 | KataGo 云服务 | 8100 | `katago_service/run_server.bat` / `dev_local.ps1` | 常驻 `katago analysis`，暴露 `/health`、`/analyze` |
 | LLM（本机） | 8080 | `tools/start_llm_server.py` | llama.cpp / OpenAI 兼容服务 |
 | 本地 TTS | 9880 | `dev_local.ps1`（`server/azure_tts_server.py`） | CosyVoice/MeloTTS 语音合成 |
@@ -234,7 +314,7 @@ KataGo 服务只依赖 `fastapi`、`uvicorn`（`httpx` 仅测试用）。
 │  │  └─ net/                   NetClient / ChatQueue
 │  ├─ assets/                   voice（27 个 wav）、sfx（棋子/提子/终局/虚着）
 │  ├─ data/thinking_lines.json  思考短句解析工具的数据（当前运行路径不轮播）
-│  ├─ tests/                    20 个 headless 测试脚本
+│  ├─ tests/                    23 个 headless 测试脚本
 │  ├─ config.json               客户端配置模板（前后端共读）
 │  └─ export_presets.cfg        Windows Desktop 导出预设
 ├─ backend/
@@ -271,8 +351,8 @@ KataGo 服务只依赖 `fastapi`、`uvicorn`（`httpx` 仅测试用）。
 8. 读取思考台词，构建纸幕封面 `TitleScreen`；
 9. 首次启动等待「开始对局」；
 10. 可选显示启动设置面板；
-11. 若 `auto_start_services=true` 且后端在本机，检查 CosyVoice：未就绪时弹窗询问是否等待；
-    等待用 `-QualityTts` 拉起并轮询 `/health`，不等用 `-QualityTts -NoWaitTts` 让它在后台加载；
+11. 若 `auto_start_services=true` 且后端在本机，按 `dev_local.ps1` 拉起服务：默认**不等**语音，
+    `-TtsOnly -QualityTts` 预热时仍可等；完整启动只有显式 `-WaitTts` 才轮询 `/health`；
 12. `_begin_new_game_on_entry()` 先立「等 reset」闸，避免上一局迟到的 `hello/state` 闪出；
 13. `_build_services()` 装配 `NetClient`，`_start_launch_game()` 保证空局；
 14. `_greet()` 播放入场欢迎语。
@@ -315,6 +395,7 @@ KataGo 服务只依赖 `fastapi`、`uvicorn`（`httpx` 仅测试用）。
 - 19×19 交叉点、星位、坐标标签，全部程序化生成；
 - `_world()` 把棋盘坐标映射到 3D 空间；相机根据侧栏展开状态偏移视点；
 - 左键落子，右键拖拽旋转，滚轮缩放，Home 回正，C 键平滑转到下一个角（0.35s smoothstep；飞行期间视角输入让路）；
+- 右键旋转期间（以及结束后 1 秒）`gaze_target()` 直接返回玩家相机眼睛高度，角色正对玩家而不是低头看盘面；
 - 棋盘点击信号 `intersection_clicked`、摸头信号 `head_patted`、视角变化 `view_changed`；
 - `ownership` 事件用 19×19 半透明贴图绘制领地热力图，可开关；
 - `joseki` 事件绘制定式轨迹与高亮；
@@ -325,7 +406,10 @@ KataGo 服务只依赖 `fastapi`、`uvicorn`（`httpx` 仅测试用）。
 
 `AzureAvatar.gd` 加载 `Azure.vrm`，负责：
 
-- 视线：默认看鼠标落点，旋转视角时看玩家；
+- 视线：默认看鼠标落点；右键旋转视角时看玩家眼睛高度（`Board3D._player_eye()`，旋转后锁定 1 秒），
+  `PITCH_BIAS` 整体抬高约 11.5°，不再长时间低着视线；
+- 自发光：`avatar_glow`（0..1）复制 VRM 材质并设置 `emission_enabled / emission_texture /
+  emission_energy_multiplier`（1.0 ≈ 1.6 能量）；只影响 3D 人物，0 即关闭；
 - 表情与情绪：由 `mood` 事件驱动（愉悦度、好奇度、唤醒度）；
 - 风场摆动：采样 `Ambience.wind()`；
 - 摸头交互：点击头部附近触发回应；
@@ -335,14 +419,15 @@ KataGo 服务只依赖 `fastapi`、`uvicorn`（`httpx` 仅测试用）。
 
 ### 5.5 主题系统（`GufengTheme.gd`）
 
-四套预设，均在运行时切换静态色板：
+五套预设，均在运行时切换静态色板：
 
 | id | 名称 | 风格 |
 | --- | --- | --- |
-| `warm` | 暖白简约 | 浅暖底色、低对比 |
-| `classic` | 宣纸古风 | 米黄纸感、楷体 |
-| `mist` | 雾蓝清透（默认） | 冷灰蓝、无衬线 |
-| `dark` | 深色青蓝 | 深底、青蓝强调 |
+| `warm` | 暖杏 · 陶土橙 | 米白纸 + 陶土橙、无衬线 |
+| `classic` | 宣纸 · 松绿 | 米黄纸 + 松绿、楷体 |
+| `mist` | 瓷白 · 天蓝（默认） | 纯白面板 + 冷灰蓝、无衬线 |
+| `dark` | 夜航 · 杏橙 | 抬高中灰的深底 + 亮杏橙 |
+| `bordeaux` | 香槟 · 酒红金 | 香槟粉纸 + 酒红 + 暗金、衬线 |
 
 - `PALETTES` 定义 paper / ink / accent / 字体等；`apply_preset()` 写入静态变量；
 - `font()` 根据 `FONT_SERIF` 选楷体或无衬线；
@@ -357,7 +442,7 @@ KataGo 服务只依赖 `fastapi`、`uvicorn`（`httpx` 仅测试用）。
 
 | 组 | 字段 |
 | --- | --- |
-| 后端 | `backend_url`、`auto_start_services` |
+| 后端 | `backend_url`（基地址；本机 8000 时 Bordeaux 自动用 8001）、`assistants.<id>.backend_url`、`auto_start_services` |
 | LLM | `llm_base_url`、`llm_model`、`llm_api_key`、`llm_think_mode`、`llm_timeout_sec`、`pet_chat_think_level`、`extra_body` |
 | Embedding | `embed_mode`、`embed_local_model`、`embed_local_gpu_layers`、`embed_local_threads`、`embed_local_ctx`、`embed_batch_size`、`embed_backfill`、`embed_cache_size`、`embed_query_prefix`、`embed_base_url/model/api_key`、`memory_min_score` |
 | 棋力 | `max_visits`、`katago_url`、`katago_token`、`katago_timeout_ms` |
@@ -368,7 +453,7 @@ KataGo 服务只依赖 `fastapi`、`uvicorn`（`httpx` 仅测试用）。
 | 审美 | `aesthetic_enabled`（与 `persona_enabled` 一起生效；任一关闭 ⇒ 不加审美段、不学习、不清理反问） |
 | 考试规划 | `exam_plan_enabled`、`exam_plan_weeks`、`exam_plan_max_sessions`、`exam_plan_duration_min` |
 | 语音 | `tts_enabled`、`tts_mode`、`tts_local_*`、`tts_aliyun_*`、`tts_speed/pitch/volume`、`tts_sync_speak/batch_speak/long_chunk` |
-| 视觉 | `ui_theme`、`vrm_path`、`ownership_enabled` |
+| 视觉 | `ui_theme`、`vrm_path`、`ownership_enabled`、`avatar_glow` |
 | 音效 | `sfx_enabled`、`sfx_volume` |
 | 提示词 | `prompt_system`、`prompt_user_name`、`prompt_phase_notes` |
 
@@ -410,7 +495,7 @@ KataGo 服务只依赖 `fastapi`、`uvicorn`（`httpx` 仅测试用）。
 
 ### 5.9 前端测试
 
-`game/tests/` 下 20 个 headless 脚本，覆盖：配置读写、标题屏、新局、视角与悬停、定式卡片与档位、聊天队列、语音配对、TTS、口语化目差、复盘、战报、棋谱回放、点目、形象路径、音效、思考短句解析工具、桌宠外壳与周表。运行方式见第 10 节。
+`game/tests/` 下 23 个 headless 脚本，覆盖：配置读写、标题屏、新局、视角与悬停、定式卡片与档位、聊天队列、语音配对、TTS、口语化目差、复盘、战报、棋谱回放、点目、形象路径、音效、思考短句解析工具、桌宠外壳与周表、五套主题对比度、启动选择页与双助手身份闸。运行方式见第 10 节。
 
 ---
 
@@ -539,7 +624,7 @@ START → prepare → decide ──(需要工具且未超预算)──→ tools 
 | 情绪 | `emotion.py`、`decay.py` | 三维情绪、自然衰减、小概率偏航 |
 | 定式 | `joseki.py`、`joseki_gate.py`、`joseki_progress.py` | 识别、族计数、提示门控、教学卡片 |
 | 复盘 | `full_review.py`、`pv_lines.py`、`estimate.py` | 分段全盘复盘、预测线、点目 |
-| 记忆 | `memory.py`、`memory_service.py`、`memory_semantics.py` | 长期记忆，可选 embedding，默认关；二维情绪标签 + supersede |
+| 记忆 | `memory.py`、`memory_service.py`、`memory_semantics.py`、`element_memory.py` | 旧扁平长期记忆（可选 embedding）+ v5.1.x 情景记忆：不可改写 episode、话题簇索引、情绪簇 / 实体图、四步检索打分（见 §6.11） |
 | 画像 | `profile.py`、`profile_store.py` | 棋风画像、时间感知，默认关 |
 | 人格化 | `persona.py`、`profile_store.py`（persona 表） | 关系阶段（默认关，可开关并自选称呼名）、情绪余温、今天的小心思、旧局回忆、夜間节奏；`persona_enabled=false` 时零变化 |
 | 事实守卫 | `personal_facts.py` | 玩家私人事实核对：只认玩家原话，防止编造吃饭 / 下班 / 睡眠 / 生病；出话后重答或确定性兜底 |
@@ -612,7 +697,7 @@ CosyVoice3 的 zero-shot 对个别短句可能产出空音频（服务端 `no au
 
 ### 6.9 后端测试
 
-`backend/tests` 共 **1192** 个用例，覆盖：
+`backend/tests` 共 **1400** 个用例，覆盖：
 
 - 配置、事件、引擎、棋盘、坐标、状态；
 - Agent 与 LangGraph 各阶段、工具循环、看门狗、忙闲；
@@ -628,6 +713,8 @@ CosyVoice3 的 zero-shot 对个别短句可能产出空音频（服务端 `no au
   反向线索 / 问句不算证据 / 重答失败兜底；
 - 记忆代谢与车道：episode 巩固分 / 高显著提升 / 低显著保留惩罚 / somatic_charge 排序 /
   `foreground` `persona` `background` 统计与 `/api/lanes`；
+- 情景检索（v5.1.7）：不可改写 / 去重 / 簇索引 / 主题隔离 / DBSCAN 情绪簇 / 情绪链不跨簇 /
+  重要性分档 / 新鲜度 / 实体抽取 / 图谱游走 / 枢纽实体排除 / 旧库补边 / 相对时间 / 5 条注入 / Dream 休眠；
 - FastAPI 端点与 WebSocket 事件。
 
 KataGo 服务测试 36 个，用假引擎，不依赖真实 KataGo。
@@ -676,6 +763,12 @@ KataGo 服务测试 36 个，用假引擎，不依赖真实 KataGo。
    `main.py` 在 `/api/chat` 回复完成后用**后台任务**（`app.state.chat_capture_tasks`，退出时取消）
    写库 → 按 `auto_plan_enabled` 自动排班 → 写长期记忆 → 推 `ai_schedule`。
    不 await 后台任务，避免长判断拖慢 HTTP 回包、被客户端误判为「没发出去」而重复排队。
+   **v5.3.2 漏记修复**：模型偶尔输出自相矛盾的结果——`schedule=false`，但 `items` 已正确
+   列出「明天 19:00-20:00 的活动」（实测 Snowink 把「你帮我记一下吧」理解成「问她自己的事」）。
+   提示词现在明确区分「让你记录他的安排」与「问你自己的事」，并要求 items 非空时必须
+   `schedule=true`；解析层 `_pick_items(data, text)` 再加一道兜底——玩家亲口说「帮我记一下 /
+   提醒我」且句子里有时间线索时，以 items 为准。三位助手共用同一判断模块，修复对 Azure /
+   Bordeaux / Snowink 同时生效。
    前端 `PetShell` 只把 `ai_schedule` 当数据刷新信号：资料面板开着时重拉日程，不显示额外播报、
    不碰 `_chat_busy`；`Main.message_needs_speech("ai_schedule")` 恒为 false，且 v4.2.7 起
    `Main._add_msg` 直接丢弃它（围棋聊天不再出现模板确认）。
@@ -933,6 +1026,392 @@ KataGo 服务测试 36 个，用假引擎，不依赖真实 KataGo。
 
 未采用（缺少数据源或收益不足）：数字孪生 / Pareto 预演、手机行为信号触发、夜间消息 / 邮件事实抽取。
 
+### 6.11 记忆系统：情景、情绪与检索打分（v5.1.7）
+
+记忆分两层，互不替代：
+
+| 层 | 文件 | 作用 |
+| --- | --- | --- |
+| 旧扁平记忆 | `backend/data/memory.db` | 早期的「一句话事实」；仍参与召回，但降为补充材料 |
+| 情景记忆 | `backend/data/elements.db` | 每轮对话的不可改写情景 + 元素 + 话题簇 + 情绪簇 + 实体图 |
+
+**数据结构**（`element_memory.py`）：
+
+- `episodes`：一条情景 = 一次完整回合的摘要（`玩家：…；助手：…`），写入后**不可改写**；
+  `source_hash` 唯一索引让完全重复的回合 NOOP；`status` 为 `active` / `dormant`。
+- `episode_elements`：从回合里抽出的元素（玩家优先，最多 6 条），各带 `kind`、情绪
+  `valence/arousal`、`importance`、关键词。
+- `clusters` + `cluster_members`：**只做索引**。相似情景共享一个簇，但正文永不合并——
+  这是「借书」和「火锅」不会串成一段的根本原因。
+- `emotion_links` + `episodes.emo_cluster`：情绪相近的轻量链接 / 簇号。
+- `entities` + `episode_entities`：情景 → 实体边，供检索第 ② 步游走；启动时会给没有边的
+  旧情景补边（最多 500 条，失败只打日志）。
+
+#### 6.11.1 检索四步（怎么想起来）
+
+以玩家说「今天面试，外面还下着雨」为例：
+
+1. **向量召回**：查询 → embedding（默认本地 `qwen3-Embedding` GGUF，1024 维；也可在
+   `embed_base_url` / `embed_model` 配任意 OpenAI 兼容服务，如 bge-m3）。候选池是
+   「最近 200 条 active 情景 + 相似话题簇成员」，按余弦 / 关键词重合取最接近的 **前 20 条**
+   （`VECTOR_TOP=20`）。embedding 不可用时自动退化为关键词，不影响出话。
+2. **图谱游走**：以 20 条为种子，沿 `episode → entity → episode` 做 BFS，最多 **4 步**
+   （`GRAPH_MAX_DEPTH=4`）、最多补 **30 个事件节点**（`ENTITY_GRAPH_MAX=30`）。
+   只有出现在 ≥2 条情景里的实体才当桥；助手名（`kind='person'`）与出现在
+   `max(10, 总数×25%)` 条以上情景的「枢纽实体」不展开，避免全库互相连通。
+3. **过滤与打分**：只保留 `status='active'` 的事件节点，按下列公式排序：
+
+   ```text
+   rel   = 0.90 × 语义/关键词相似度 + 0.10 × 情绪一致度
+   得分  = 0.65 × rel + 0.20 × 新鲜度 + 0.15 × 重要性
+   ```
+
+   - 情绪一致度 = `1 - (|Δvalence| + |Δarousal|) / 2`；情绪**不单独占权重**，只并入相关项。
+   - 新鲜度：前 7 天 `1.0`，之后 `e^(-(天数-7)/30)`。
+   - 重要性：日常 0.40；偏好 / 计划 0.60；强情绪 0.62；承诺、面试、考试、截止等提到 ≥0.85。
+   - 门槛 `RECALL_MIN_SCORE=0.46`；不相关的情景（例如问天气）直接不返回。
+4. **注入上下文**：取得分最高的 **5 条**，每条写成 `- 21天前：摘要（≤80 字）`，
+   总预算 520 字，以系统提示词口吻放进对话上下文，并明确「只是参考；不要主动说
+   『我记得 / 根据记忆』，只在自然相关时带一句，最多一条」。旧扁平记忆只在事件块存在时
+   保留 ≤2 条 / 160 字，标为「长期印象 · 更早的概括」。
+
+注入在 `agent_graph._prepare_chat` 的 `lt` 里完成（`MemoryService.recall_for`）；
+事件记忆与情绪链已合并去重，**不会重复注入**。整条链路 fail-open：embedding、图谱、
+打分任一环节异常都只少召回，不阻塞回合。
+
+#### 6.11.2 情绪与记忆的互作
+
+- **轻量聚类**：只用最近 120 条情景的二维情绪矩阵跑 DBSCAN（纯 Python O(n²)，
+  `eps=0.10`、`min_samples=2`，每 4 条重算）。允许噪声，不强行把所有记忆分完。
+- **情景情绪** = 元素自带情绪 70% + 对话心情 30%：玩家明确说出的「难过 / 开心」是主信号，
+  助手全局心情只做底色，避免情绪惯性把相反情绪抹平。
+- **情绪链**：种子所在簇优先取同簇同伴；种子是噪声时才退回 `emotion_links` 近邻，
+  不跨簇串联。
+- **语言欲望四层**（`chat_desire.py`，规则路由、零 LLM）：留白层 → 当前话题层 →
+  当天情绪层 → 相关记忆层；输出「这一轮的分寸」并给出 120~260 字预算。极端情绪
+  （强度 ≥0.75 且 valence/arousal 触顶或触底）允许短暂抢话题；好奇度低（c≤0.40）问句预算
+  归零、c≤0.55 最多 1 个问句，避免连续追问。
+
+#### 6.11.3 遗忘（Dream 维护）
+
+`main._schedule_reminder_loop` 每 6 小时调用一次 `MemoryService.maintain`：
+
+- `retention = importance × freshness`；低于 `0.20` 的情景标记 `dormant`；
+- 同时清掉它的簇成员关系与情绪链接，并重算 `clusters.episode_count`；
+- **不做物理删除**：休眠情景仍可审计，也不会把玩家说过的事彻底抹掉。
+
+#### 6.11.4 参考方法与本项目落地
+
+| 参考 | 借鉴点 | 本项目落地 / 差异 |
+| --- | --- | --- |
+| MaiBot（情景记忆 / 记忆簇） | 情景不可改写、簇只做索引 | 同一原则；本项目用规则抽元素，不引入 LLM 事件抽取，写入零额外调用 |
+| Generative Agents（Park et al., 2023） | recency / importance / relevance 加权召回 | 采用同构三因子，权重按本场景调成 0.65 / 0.20 / 0.15；recency 用 7 天宽限 + 30 天指数衰减 |
+| Mem0（2025） | 向量 + 图混合检索、增量记忆 | 借鉴混合召回；保持单文件 SQLite、无外部服务，图谱只做 4 步 / 30 节点轻量游走 |
+| A-MEM（2025） | Zettelkasten 式链接与记忆演化 | 只借链接思想；情景正文**不演化、不改写**，相似内容共享簇 |
+| Graphiti / Zep（2025） | 时序知识图谱、多跳检索 | 用 episode-entity 二部图替代完整时序 KG；牺牲部分推理能力换零依赖与低延迟 |
+| MemoryBank | 遗忘曲线 | 前 7 天不衰减、之后指数衰减；低留存只休眠不删除 |
+| DBSCAN（Ester et al., 1996） | 密度聚类、允许噪声 | 只对 120 条二维情绪点做轻聚类，纯 Python 实现，不引入 sklearn |
+| DST / MoE 路由 | 按状态选择「这一轮说什么」 | 四层语言欲望用规则路由，不做模型路由，避免多一次 LLM 调用 |
+
+#### 6.11.5 验证
+
+- `backend/tests` 全量 **1400 passed / 408 subtests**，其中 `test_element_memory.py` 覆盖
+  去重、簇索引、主题隔离、DBSCAN、情绪链、重要性分档、新鲜度、实体抽取、图谱游走、
+  枢纽实体排除、旧库补边、相对时间与 5 条注入。
+- 实机（Azure，2026-11-09）：问「你还记得我借的那本书吗？今天面试，外面还下着雨」，
+  注入 5 条（含「今天：今天去图书馆借了一本《有机化学》…」），回复自然带出
+  「那本厚厚的大部头」并接住面试 / 下雨；只问天气类问题时为空注入，不编造旧事。
+
+### 6.12 深海科考桌游（v5.2.0）
+
+第二个娱乐功能：桌宠右键侧栏 →「深海科考」，邀请 1~3 位助手组成 2~4 人局，
+玩家可选科考队 / 海盗团；从哪位助手开启都可以邀请另外两位。
+
+**窗口（v5.3.2）**：Godot 默认 `display/window/subwindows/embed_subwindows=true`，
+会把 1500×920 的桌游 `Window` 嵌进 240×280 的桌宠窗口并裁成左上角。项目已改为
+`display/window/subwindows/embed_subwindows=false`：桌游与语音询问窗都是独立原生窗口，
+按屏幕可用区居中；打开桌游时隐藏桌宠视图，关闭后恢复。v5.3.2 exe 实机（Snowink）
+窗口 1516×959，大厅 / 棋盘 / 侧栏完整显示。
+
+**页面结构（v5.3.6）**：完整移植原项目 `AreaView` / `InfoBar` / `ActionBar` /
+`TelemetryPanel` / `PublicLedger` / `LogWindow` / `CardDetail`，只替换为纸感配色：
+上（玩家 0）/ 右（玩家 1）/ 下（玩家 2）/ 左（玩家 3）四条个人牌区围绕棋盘；
+顶部任务条显示阶段、回合、任务与双阵营完成度；棋盘下侧当前行动条；底部指挥台
+包含船员读数、指挥区、分组行动按钮与「日志 / DEBUG」；右下角常驻公开读数；
+右侧遥测台旁边新增「队伍频道」聊天区。原项目组件脚本位于
+`game/scripts/minigame/ui/`，`ui_theme.gd` 只改了色板，组件布局与交互保持原样。
+
+**潜艇名与行动动画（v5.3.6）**：新增 `ui/board_actors.gd`（`BoardActors`），作为棋盘
+上方的透明表现层，不改规则：
+
+- 每艘潜艇按玩家色绘制，艇下常显「坐标 · 玩家名」；同格多人合成一条标签并横向错开，
+  避免起始海角两艘潜艇的名字重叠；
+- 移动时潜艇缓动滑行并留下尾迹；海表↔棋盘、出舱/收舱冒气泡；掠夺/干扰/布雷/道具/
+  得分/取样有一次性的脉冲、菱形标记或浮字；当前行动者外圈呼吸；
+- 棋盘抬头右侧显示「轮到 X」「Azure 潜航 → 透光层 R2·C6」等行动浮字；格子有潜艇时
+  让出中心文字，坐标并入潜艇名条，避免两层字叠在一起；
+- 无潜艇的格子仍显示层名与坐标；水雷/检查点画成右上角小菱形。
+
+**自由组队（v5.3.6）**：大厅第②段改成「你 + 三位助手」四张组队卡，每人可在
+科考 / 海盗之间换边，未邀请的助手显示为灰条；支持 1v3 / 2v2 / 3v1，但每边至少 1 人
+（会让一边清空的换边会被撤销并提示）。`GameState._init` 新增可选 `seat_factions`：
+按座位顺序直接接收每人的阵营，合法且双方都有人时采用，否则回退到 `Rules.SEATING`；
+`human_faction` 仍保留为旧入口的座位旋转。引擎自检覆盖 1v3 / 3v1 / 非法全同阵营回退。
+
+**四阶段台词兜底（v5.3.7 / v5.3.8）**：AI 不再因为 LLM 超时 / 空回 / 碎片而整局不说话。
+新增 `board_game_talk.gd`（`BoardGameTalk`），按「行动前 / 行动中 / 行动后 / 空闲 /
+被点名」准备本地短句，并按助手、行动类型和上一句轮换：
+
+- 行动前：`_run_ai_turn` 进入 AI 回合先补一句「轮到我，我先看看局面」；
+- 行动中：decide 返回的 `line` 为空或被复读过滤时，按 `act.kind` 补一句
+  （出舱 / 收舱 / 掠夺 / 干扰 / 布雷 / 换艇 / 道具 / 移动…）；
+- 行动后：仍没有说话时补一句「嗯，继续」；得分 / 取样事件另有「分数到手」
+  「样本到手」的短反应；
+- 空闲：安静 12 秒后，每 18~32 秒由未刚说过话的助手主动开口；
+- 被点名：`@` 立刻用本地句接住（不再等 16 秒 HTTP 超时），本地句写不进去才回退后端。
+  普通问句若无回应者也会强制选一位；后端 `say` 的超时从 16 秒降到 9 秒，失败即本地补位。
+
+**局面问答（v5.3.8）**：玩家问「我在哪 / 下一步怎么走 / 任务是什么 / 还剩多少氧 / 谁和谁
+一队」时，`BoardGameTalk.answer()` 直接读 GameState 回答：位置读 `pos` / `outside_pos_text`，
+资源读 AP / O2，推荐动作读 `BoardGameBrain.recommended()`，任务读 `task_info()` /
+`task_text()`。这类问题由 `BoardGameTalk.answer()` 算出事实，v5.3.9 起把事实块交给
+LLM 用自己的话回答，LLM 失败/答偏才回退事实原句；`looks_like_question()` 同时用于强制选一位
+回应者。问句或 `@` 点名时只让该答的人答，第三人不再插一句无关的 idle 台词。
+
+**群聊上下文与串行队列（v5.3.9）**：参考 MaiBot 的群聊处理，解决「多人同时回复、
+答非所问、日志错位」：
+
+- 玩家消息进入 `_chat_queue` 串行队列，一次只处理一条；处理中再发消息只保留最新一条
+  待回复，避免多条 async 回复交错。空闲/行动台词在聊天处理中让位。
+- `_send_chat` 在消息入队时抓一份 `chat.recent(12)` 快照；`_ask_say` 把快照作为
+  `recent` 传给后端，后端 prompt 明确「从旧到新，最后一条是玩家刚发的」。
+- 后端 `build_say_messages()` 新增【最近行动】与【可直接引用的事实】块，并注入
+  「玩家点名了你，必须先直接回答」；要求 LLM 用自己的话转述事实、不要编造地点、
+  不要复述别人。位置类回复必须包含事实块里的坐标，否则客户端回退本地精确回答。
+- 回复者选择：`@`/名字必答且只让被点名者答；普通消息最多 1 人；问句强制 1 人；
+  问句/点名不再触发第三人 reactor。这样一条玩家消息最多对应一条助手回复。
+- 当前本地 LLM 偶发空回复（`finish_reason=stop`、completion_tokens=1，与提示词无关）
+  时，本地事实回答兜底，问答仍然准确；LLM 恢复后自动改用它自己的措辞。
+
+**回复轮换与朋友语气（v5.4.0）**：解决「B 助手一直不回复、三位说话像客服」：
+
+- `BoardGameChat` 记录每位助手的 `_spoke_at`；普通消息也保证有一位接话，并按「最久没
+  说话」轮换（30% 概率让第二久没说话的人接），`mark_spoke` 在同一毫秒内也保持严格递增。
+  `@`/名字仍只让被点名者答，冷却只挡频繁刷屏，不再让 Bordeaux 一晚上插不上嘴。
+- 意图识别从「含『哪』就算位置」收紧为 `BoardGameTalk.intent()`：`在哪 / 哪里 / 位置 /
+  坐标 / 哪层` 才是位置题；`谁会赢 / 哪个阵营会赢` 是看法题，`answer()` 返回空事实块，
+  由 LLM 或本地 `opinion()` 说态度，避免把坐标塞进意见回答后又被 LLM 复述。
+- 本地台词改成朋友口吻：`IDLE` / `REPLY` 重写，新增 `TEASE`（互损、搭话）与 `OPINION`
+  （胜负态度）；互损句里的 `%s` 会替换成场上另一位助手的名字，缺席者不会出现。
+  `_handle_player_chat` 在回复后按 12% / 32% 概率让另一位接一句互损，旁白不抢主回复。
+- 后端 `_system()` 增加三位助手的语气说明（Azure 稳、Bordeaux 好胜、Snowink 温和直白），
+  明令禁止「我建议 / 我的判断 / 根据当前局面 / 有人吗 / 我这边还行」等客服腔，允许
+  轻轻互损但不骂人、不贬低游戏；`build_say_messages()` 收到 `intent=win` 时要求只谈态度、
+  不报坐标，并强调先回应【触发】的最后一句，群聊上下文只用来接语气。
+- `BoardGameChat.add()` 增加跨助手同开头去重（前 6 个有效字相同即丢弃），修掉截图里
+  两位助手同时说「人齐了，开局吧」的复读。
+- v5.4.1：Snowink 不参与互损。她的 `IDLE / REPLY / TEASE / OPINION` 本地句改成温和、
+  直白的短句，去掉「鱼都跑了」「答案在海上」「我只是路过」这类比喻与损人表达；
+  后端人设改为「温和、安静、慢半拍；说话直白不绕弯，不拿别人开玩笑」。
+- v5.4.2：队友接话走「关系 + 上下文」，不做关键词检测。`BoardGameView._same_faction_mate()`
+  找同阵营、最久没说话的队友；`_maybe_banter()` 把队友刚说的原句交给后端，
+  `intent=teammate` 让 LLM 自己判断是不是泄气 / 捧对手，再决定打气、反驳或普通搭话。
+  本地 `TEAMMATE` 句只做不会误伤的兜底。`boardgame._touch_mood()` 让桌游台词也推进
+  情绪线：队友接话小幅正向，提问 / 闲聊沿用 `chat_question` / `chat_normal`，下一次发言
+  的 `_mood_note` 会反映变化。同时移除「绝对不要」式禁词清单，改成朋友口吻的行为描述。
+- v5.5.0：聊天更像 QQ 群。
+  · `BoardGameChat.add()` 支持 `reply_to`，消息里保存被引用的原句；聊天气泡先画一行
+    浅色「回复 你：…」，`recent()` 也带引用信息，后续 LLM 能看出谁在回谁。
+  · `_handle_player_chat()` 改为按顺序处理 1~2 位回应者：@/名字必回，普通消息至少一位，
+    问句/长句 55% 概率多一位；全在冷却时让最久没说话的那位在 2.5 秒后接住。
+  · 被 @ 的助手答完后，`_continue_thought()` 再请她「接着你刚才那句…往下想一句」，
+    `intent=continue` 让模型明确知道自己刚说了什么、干了什么，不重复原句。
+  · 减少格式化台词：AI 回合不再固定报「轮到我」，LLM 的 decide 台词不再按 15% 丢弃；
+    主动开话题改为先让 LLM 说，失败才用本地句。
+- v5.5.1：修截图里的两个细节。
+  · 「和我同阵营你想说什么」不再塞阵营名单事实（名单已在 `state_summary` 里），
+    交给 LLM 自己回应关系，避免答成「科考队 你、Snowink；海盗团 …」；
+    `intent=team` 新增提示：先回应队友，再说感受或打算，不要念名单、不要转去说别人位置。
+  · 引用行改为「Snowink 回复 你：…」，带上回复者名字，避免看起来像系统消息。
+- v5.5.2：同阵营兜底按真实人数说话。`BoardGameTalk.team_reply()` 统计同阵营 / 对面人数：
+  对面 ≥2 时用「他们 / 海盗团」统称，只有 1 人时才点名；LLM 失败时
+  `_speak_local("reply", p, "team")` 走这条，不再出现「只面对 Bordeaux」却漏掉 Azure 的句子。
+  后端 `intent=team` 也要求对手不止一人时用统称，不点单人。
+- v6.0.0：同阵营回答再收一层口语：`intent=team` 要求「说感受或具体打算，不把人说成
+  『人手 / 资源 / 战斗力』」；新增 `affinity_note()` 与 `intent=jealous`——好感 ≥0.65 才允许
+  轻轻吃醋，低好感只听着、不比较；`/api/boardgame/say` 从 `agent._life_fields()` 注入
+  `affinity` / `trust`，玩家问关系 / 提到别人 / 问输赢时记一次 `boardgame` 好感事件。
+- v6.0.1：群聊提示词拆成「全局局势 / 聊天区聊天链 / 自己的聊天链 / 真实行动链」四块。
+  `BoardGameBrain.table_summary()` 从说话者视角列出所有人；`BoardGameView._action_history`
+  只记 `apply` 成功的行动；`build_say_messages` / `build_decide_messages` 都带自己的
+  聊天链与行动链，并明确「行动链是唯一事实来源」；客户端丢弃「我刚…」但行动链里
+  没有的台词，decide 台词在行动发生前禁止过去时。
+- v6.0.2：修 `scripts/minigame/ui/telemetry_panel.gd` 开头两个 UTF-8 BOM 导致的
+  `Could not parse global class "TelemetryPanel"`；同时把真实对话实测暴露的问题收口：
+  宽松 JSON 解析（模型把 key 拆成换行也能恢复台词）、「你是不是…」类行动指控必须按
+  行动链否认、位置以全局局势里标「（你）」的行为准、吃醋禁止用「我先走了 / 回舱了」逃避。
+- v6.0.3：玩家 @ 的消息改为队首优先且不会被普通消息挤掉（`BoardGameView._enqueue_chat`，
+  队列满时只丢最旧的普通消息）；同时按「少兜底、少通用回复」收口聊天层：
+  `_handle_player_chat` / 主动开话题 / 队友接话 / 互损全部只认 LLM 原话，
+  生成失败就安静，不再用预制句补位；被 @ 失败时只重试一次，仍失败也不换行动句。
+  `BoardGameTalk` 删除 `REPLY / TEASE / IDLE / TEAMMATE / OPINION` 等聊天池
+  （包括「我走这边」），只保留与真实行动类型绑定的行动台词和局面事实问答；
+  `build_say_messages` 的被点名提示同步要求先回应玩家、禁止行动句或敷衍句。
+- v6.0.4：修「@Snowink 没回复」：客户端 `/say` 超时从 9 秒提到 20 秒（后端自身
+  上限是记忆 2 秒 + 生成 15 秒，旧值会先超时丢掉已经生成好的台词）；
+  `_ask_say` 改用处理时的最新聊天上下文而不是入队快照；`valid_line` / `is_meaningful`
+  放行「我在 / 在呢 / 听着」等自然短句，并允许 3 字短句，避免 Snowink 的短回答
+  被当成碎片过滤；@ 仍保留一次重试，失败会打印原因便于排查。
+- v6.0.5：API 版全链路 + 优化 / 修 bug（本地版 `game/config.json` + `dev_local.ps1` 保持不变）：
+  - 新增 `game/config.api.json` + `dev_api.ps1`：LLM / TTS / 窥屏 VLM 全部走 OpenAI 兼容云端 API；
+    embedding 与 OCR 按用户要求保留本地（硬件压力小；也可切 `embed_mode=http` / `ocr_mode=api`）。
+  - 修 `backend/app/config.py` 从未读取 `vlm_*` 字段的 bug（资料扫描永远误判为本机自启 VLM）；
+    补齐 `vlm_api_key` / `vlm_api_model` / `vlm_local_fallback` / `ocr_mode` / `vlm_timeout_sec`，
+    并为 LLM / embedding / TTS / 阿里云 / VLM / KataGo 的地址、模型、Key 增加 `AZURE_*` 环境变量覆盖。
+  - `peek/azure_peek.py` / `peek/azure_files.py`：云端 VLM 支持 `--vlm-key`（Bearer）与 `--vlm-model`；
+    新增 `--ocr-mode {local,api,off}`（api = 云端 VLM 读屏文字）与 `--no-local-fallback`（API 版不碰本地 CPU 模型）；
+    云端 VLM 跳过本地 `/models` 预热等待。
+  - 客户端 `AzureConfig.gd` 读取 `AZURE_GAME_CONFIG`；`Main.gd` 设置面板新增 VLM API Key / 模型 id；
+    `Main/PetShell` 给窥屏子进程透传新参数；健康检查对云端 LLM 改为带 Key 的轻量 `GET /models`。
+  - `memory_service` 的 HTTP embedding 提供 `embed_documents` 批量入口，云端 embedding 不再逐条往返。
+  - 文档：`docs/API_MODE.md`、`docs/IMPLEMENTATION_METHODS.md`（全项目实现方法清单 + 创新标注）。
+  - 测试：新增 `backend/tests/test_api_mode.py`；后端与前端（25 个 Godot 测试脚本）全过。
+
+**群聊降噪（v5.3.4 / v5.3.6）**：回应基线 0.34→0.18、冷却 10→18 秒、最多 3→2 人、
+助手互接话 0.32→0.12；v5.3.7 起主动开话题改为安静 12 秒后 18~32 秒一次；
+刚说过的那位下一轮先歇（玩家点名除外）。`BoardGameChat.add()` 对同一助手的完全重复 /
+前十字重复直接丢弃；v5.3.6 增加 `is_meaningful()`：故障兜底句（「脑子有点转不过来」/
+「调用出错」）、单字碎片（「棋」「这」）、两字碎片（「还是」）与纯标点一律不显示，
+只放行「嗯 / 有意思 / 不知道」等短反应。后端 `parse_say()` 丢弃半截 JSON，
+`say()` 用同一套 `valid_line()` 再挡一次；实测截图里的复读 / 碎片不再出现。
+
+**回合卡死守卫（v5.3.3）**：海表↔棋盘的上浮下潜不耗 AP，模型若反复选免费移动，
+回合会永远不结束（实测 Bordeaux 连续返回免费移动后卡住）。`_run_ai_turn` 现在统计
+同一行动者的连续行动次数与连续免费动作次数：`same_count >= 8` 或 `free_streak >= 3`
+时强制 `act_end_turn()`；候选为空时也会先答题再结束回合，避免白循环。`same_count` /
+`free_streak` 的判定抽成 `BoardGameView.needs_force_end_turn()`，有 headless 断言。
+
+**规则引擎（移植，不改规则）**：`game/scripts/minigame/engine/`
+
+| 文件 | 作用 |
+| --- | --- |
+| `rules.gd` | 常量、37 种生物、事件 / 答题 / 道具 / 任务 / 潜艇 / 人物数据 |
+| `map_model.gd` | 10×6 对角层棋盘、礁石、隧道、海表、邻接与可达 |
+| `game_state.gd` | 对局状态机：阶段 / 回合 / AP / 氧 / 牌区 / 分析轨 / 计分 / 动作 API |
+| `ai.gd` | 原版启发式 AI（保留作参考；桌游用 `BoardGameBrain` 的候选层） |
+
+四个脚本都是 `RefCounted`、零 UI 依赖，可被 headless 直接驱动。`GameState._init` 增加
+可选 `human_faction`：只旋转座位顺序，让 0 号位落在玩家选择的阵营，双方人数不变；
+v5.3.6 再增加可选 `seat_factions`（按座位顺序给出每人阵营，供大厅自由组队 1v3 / 3v1）。
+
+**参考层**：`board_game_brain.gd`
+
+- `state_summary()` 把局面压成中文摘要（阶段 / 任务 / AP / 氧 / 载位 / 随身 / 分析轨 / 对手）；
+- `candidates()` 枚举当前合法行动（移动、出舱、舱外走位、收舱、掠夺、干扰、标记、换艇、
+  道具、答题、结束回合），每条带建议分与理由；
+- `apply()` 统一分发到 `GameState` 的动作方法；候选按分数降序，1 号即「脚本推荐解」。
+
+**助手回合**：`board_game_view.gd`
+
+- 轮到助手：先显示「X 正在想…」，按人设等 1.4~3.8 秒（Bordeaux 快、Snowink 慢）；
+- 把局面 + 候选 + 最近群聊 POST 到该助手后端的 `/api/boardgame/decide`；
+- 后端只返回候选下标与一句台词；LLM 超时 / 坏 JSON / 服务不在 → 回退 1 号推荐解，
+  对局继续，不会卡死；
+- **情绪决策（v5.3.0）**：后端把三维情绪翻译成决策倾向（好奇→探索、低落→保守、
+  精神足→敢抢），按「脚本建议分 + 行动类型偏好」重排候选；LLM 不可用时按这个排序回退，
+  情绪越强越可能小概率选次优（偏航上限 0.6 分）；响应里的 `delay` 用于微调回合节奏；
+- 玩家回合：点棋盘高亮格移动，底部按钮做出舱 / 收舱 / 掠夺 / 干扰 / 标记 / 道具 / 结束回合；
+  答题卡弹窗二选一。
+
+**自由聊天室（v5.3.0）**：`board_game_chat.gd`
+
+- 回应基线从 0.18 提到 0.34，最多 3 人同时接话，冷却 10 秒；@ 仍必答；
+- 助手之间接话概率 0.32；安静 18~32 秒后随机一位主动开话题；阶段结束会请一位助手
+  说感受；
+- 群聊台词会召回该助手自己的长期记忆（`_long_term`，2 秒封顶），并明确「这是自由聊天室，
+  不是正式发言」；
+- 一局结束调用 `/api/boardgame/finish`，把结果写进每位受邀助手自己的记忆（`mode=boardgame`）。
+
+**阵营对抗（v5.3.1）**
+
+- 大厅新增阵营预览：按 `Rules.SEATING` 算出「你 / 队友 / 对手」再开局；
+- 每次 decide / say 都带 `faction` / `faction_name` / `role` / `players`；后端
+  `faction_note()` 明确写出「你是哪边、队友是谁、对手是谁」，并提示「可以争、可以嘴硬、
+  可以试探合作，但这是桌游，别上升为人身攻击」；
+- 回退排序加入阵营偏好：科考偏「回舱 / 出舱」，海盗偏「掠夺 / 干扰 / 布雷」；
+- 对局结束的 `finish()` 走 `MemoryService.remember_boardgame()`：写一条**独立情景事件**
+  （`force=True` + `min_importance=0.78`，不进聊天流水 / 聊天历史），摘要形如
+  「和玩家、朋友玩了一局《深海科考》，我是海盗团·船长：……」。三名助手分别写入
+  自己的 `elements.db`，实机验证 episode importance = 0.78。
+
+**后端**：`backend/app/boardgame.py`
+
+- `decide()`：人设（`prompts.system_prompt`）+ 局面 + 候选 + 情绪倾向 → 只选下标；
+  `think_mode=0`、140 token、12 秒超时；返回 `delay` 给客户端微调节奏；
+- `say()`：局面 + 最近聊天 + 触发者 + 相关旧事 → 一句 ≤40 字台词；120 token、15 秒超时；
+- `finish()`：一局结束把结果写进当前助手自己的记忆（失败只打日志）；
+- 解析容错：JSON → `choice/index/action` → 正则数字 → 情绪排序回退；台词剥掉 `[[...]]` / 标签；
+- 端点在 `main.py`：`GET /api/boardgame/health`、`POST /api/boardgame/decide`、
+  `POST /api/boardgame/say`、`POST /api/boardgame/finish`；不保存会话，规则状态始终在客户端。
+
+**验证**：`game/tests/test_board_game.gd` 25 项（阵营旋转、候选排序、摘要、1200 步连续对局、
+回合卡死守卫、群聊 @ / 冷却 / 复读过滤 / 两轮聊天流程 / 降噪后的自由聊天基线）；
+`backend/tests/test_boardgame.py` 25 项（解析、提示词、情绪/阵营排序、超时回退、记忆注入、
+finish 写情景事件、last_self 去重）；桌游弹窗（任务卡 / 遥测 / 日志 / 公开读数 / 样本档案）
+另有 headless 构建检查；v5.3.3 exe 实机验证桌游原生窗口 1516×959。
+
+### 6.13 好感、吃醋与陪伴模式（v6.0.0）
+
+**好感慢变量（复用 `life.py` 的 `affinity`）**
+
+- 仍然是「规则层慢变量」：基线 0.35，72 小时半衰；单次互动只加很小一截，不靠 LLM 改写。
+- `_INTERACTION_EFFECTS` 新增四类事件：`boardgame`（桌游里问关系 / 问输赢 / 提到别人）、
+  `companion`（陪伴模式快速看一眼屏幕）、`praised`（玩家夸她，涨幅明显一点）、
+  `jealous`（吃醋）。**吃醋只影响情绪，不扣好感**，避免「表达在意 → 好感下降」的负反馈。
+- `emotion.py` 新增 `affection`（被夸 / 亲近）与 `jealous`（有点酸、好奇又醒）两个事件；
+  桌宠聊天里玩家提到别的助手、且好感 ≥0.65 时触发一次 `jealous`。
+- 语气分三档：`agent.life_note()` 与 `boardgame.affinity_note()` 都在 ≥0.85 时允许更直接地
+  表达在意 / 轻轻撒娇或吃醋，0.70~0.85 放松亲近，≤0.25 保持分寸；高好感也明确「别黏人、
+  别把玩家当私人物品」。
+- 情景记忆微量美化：`MemoryService._warm_note()` 只在高好感时给摘要末尾加一句温暖注脚
+  （`episode` 存在 `meta.warm`，收束时才拼进摘要，**不改写原文**）；桌游 episode 的
+  importance 从 0.78 抬到 0.80~0.82，低好感不加工。
+- UI：日程手账封面新增「今日摘要 + 一条很细的好感纸尺」（0~100 + 数值），数据由
+  `/api/mood` / `/api/life` 回填；240×280 窄窗自动隐藏封面，优先保证日程与按钮不被裁切。
+  手账只换一套版式、不另起色板：Azure 用青蓝、Bordeaux 用暗金、Snowink 用雨青，
+  书脊 / 日期印章 / 今天格 / 好感尺 / 周表今天列都跟着当前助手的强调色走。
+
+**陪伴模式**
+
+- 配置：`companion_enabled`（默认关）/ `companion_pace`（`quiet` / `normal` / `active`），
+  右键菜单勾选「陪伴」即可开关；开启后桌宠先看一眼屏幕，气泡「我陪你一会儿」。
+- 节奏：`PetShell._peek_delay_ms()` 在陪伴模式下改为 45~140 秒（active 更快、quiet 更慢），
+  仍受 `vlm_enabled`、面板关闭、agent 不忙、隐私过滤约束。
+- 更快 OCR / VLM：`peek/azure_peek.py --fast` 把长边降到 512、VLM 限 64 token；
+  OCR 已读到 ≥24 字时直接跳过 VLM（VLM 是主要耗时），API 失败也不做 CPU 慢回退；
+  结果 JSON 增加 `fast` / `ocr_ms` / `vlm_ms`。
+- 未知游戏 / 应用：`agent_graph._prepare_peer()` 第一次见到某标题时先用朋友口吻搭话
+  （「这游戏怎么玩，教我两招？」），并后台调用
+  `knowledge.lookup_and_remember_async("游戏/应用「<title>」是什么，怎么玩")`；
+  成功摘要缓存在 `agent._peer_learned`，同标题 15 分钟内只问一次，下次直接用缓存接话。
+  查证失败静默回退，不阻塞本次搭话；隐私窗口照旧不猜内容。
+
+**验证**：`game/tests/test_pet_shell.gd` 184 项、`test_board_game.gd` 72 项、
+`test_config.gd` 246 项全部通过；后端 `test_boardgame / test_life / test_memory /
+test_agent / test_emotion / test_main / test_agent_graph` 共 424 项通过；
+本地 LLM 实测 2v2 同阵营回答不再出现「人手 / 资源」，高好感吃醋句点到为止。
+
+**聊天连续性（v6.0.1）**
+
+- 群聊发言不再只给「最后一句」，而是四块：`【全局局势】`（所有人位置 / 状态）、
+  `【聊天区聊天链 · 群聊上下文】`、`【你自己的聊天链】`（她最近 3 句）、
+  `【最近行动】/【你自己最近的行动】`（真实 `apply` 成功的行动）。
+- 行动幻觉门卫：`_claims_unreal_action()` 只挡「过去时 + 行动词」的硬声称——
+  「我刚把样本送回舱了」若行动链里只有「潜航移动」，这句直接丢弃，不写进聊天；
+  decide 台词在行动发生前出现「我刚…」也一律清空，交给本地短句补位。
+- 全局局势修正：以前 say 复用 `state_summary()`（从当前行动者视角），不是当前行动者的
+  助手会把自己的位置说成别人的；v6.0.1 改用 `table_summary(viewer_pid)`，每人一行。 
+
 ---
 
 ## 7. 配置系统
@@ -964,6 +1443,7 @@ KataGo 服务测试 36 个，用假引擎，不依赖真实 KataGo。
 | 文件 | 位置 | 内容 | 写入时机 |
 | --- | --- | --- | --- |
 | `memory.db` | `backend/data/` | 长期记忆与可选向量（`vectors.model` / `vectors.dim` 指纹）；v4.6.0 起含 `kind="knowledge"` 的结构化知识条目；v4.7.0 起含 `memory_assoc_turns`（最近聊天元素事务）与 `memory_assoc_patterns`（FP-Growth 结果） | 记忆写入/局末/知识查证/每轮聊天 |
+| `elements.db` | `backend/data/` | 情景记忆：`episodes`（不可改写）、`episode_elements`、`clusters` / `cluster_members`、`emotion_links` / `emotion_clusters`、`entities` / `episode_entities`；检索打分见 §6.11 | 每轮聊天写入；每 6 小时 Dream 维护 |
 | `profile.db` | `backend/data/` | 玩家棋风画像、每局记录、人格化状态（关系 / 情绪余温 / 互动数）与审美状态（`persona.aesthetic`：轴线 / 自己与对方的作品偏好） | `summarize()`；画像总开关关着时不写画像，人格化仍按 `persona_enabled` 写 persona 表；审美在聊天里判断变化时低频写 |
 | `games.db` | `backend/data/` | 棋谱库、逐手、总结、注记 | 局末归档 / 导入 |
 | `joseki_progress.db` | `backend/data/` | 定式族出现计数 | 定式命中时 |
@@ -972,6 +1452,11 @@ KataGo 服务测试 36 个，用假引擎，不依赖真实 KataGo。
 | `assets/voice` | `game/assets/` | 27 条预制语音 | 只读 |
 | `backend/logs` | `backend/logs/` | 服务日志、PID 文件、TTS 探针 | 运行时 |
 | 事件日志 | 内存 | 每局逐手事件、注记 | 对局中，随复盘读取 |
+
+> **v4.8.0 分库，v5.0.9 起三位**：上面六个库（memory / elements / profile / games /
+> joseki_progress / life）在 Bordeaux 下统一落到 `backend/data/bordeaux/`、在 Snowink 下落到
+> `backend/data/snowink/`；Azure 保持 `backend/data/` 旧路径不变。
+> 路径由 `config._apply_assistant` 按 `COMPASSISTANT_ASSISTANT` 决定，**不复制、不迁移、不串库**。
 
 所有 SQLite 存储层都采用 **fail-open**：库被删、只读、损坏时只打印一行日志并返回空结果，不影响对局。
 
@@ -1004,7 +1489,8 @@ powershell ... -File dev_local.ps1 -Stop                                   # 停
 
 ```text
 katago_service\run_server.bat      → 127.0.0.1:8100
-backend\run_server.bat             → 127.0.0.1:8000
+dev_local.ps1 -NoGame              → 后端 8000（Azure）+ 8001（Bordeaux）
+backend\run_server.bat             → 127.0.0.1:8000（单后端，仅 Azure）
 Godot --path game                  → 客户端
 ```
 
@@ -1014,15 +1500,19 @@ Godot --path game                  → 客户端
 
 仓库**不包含**：`katago.exe` / DLL、KataGo 权重、analysis 配置、CosyVoice 权重、OpenVoice `.pth`、LLM gguf。
 
-仓库**包含**：`Azure.vrm`（约 14MB）、预制语音与音效、全部源码与测试。
+仓库**包含**：`Azure.vrm`（约 14MB）、`Bordeaux.vrm`（约 18MB）、预制语音与音效、全部源码与测试。
 
-本机默认路径（可用环境变量覆盖）：
+本机默认路径（`dev_local.ps1` 的 `$AssetRoot` 默认取**仓库上一级**，`AZURE_ASSET_ROOT` 可覆盖；
+下面以当前工作区 `D:\KataGo` 为例）：
 
-- `D:\KataGo\bin\katago\katago.exe`
-- `D:\KataGo\models\model-b18c384nbt.bin.gz`
-- `D:\KataGo\bin\katago\analysis_example.cfg`
-- `D:\KataGo\models\Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf`
-- `D:\KataGo\cosyvoice`（CosyVoice 运行环境）
+- `<AssetRoot>\bin\katago\katago.exe`
+- `<AssetRoot>\models\model-b18c384nbt.bin.gz`
+- `<AssetRoot>\bin\katago\analysis_example.cfg`
+- `<AssetRoot>\models\Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf`
+- `<AssetRoot>\cosyvoice`（CosyVoice 运行环境）
+
+`game\config.json` 里遗留的旧绝对路径不会阻止启动：`memory_service._resolve_local_embed_path`
+会按文件名回退到仓库 / 工作区的 `models/`，找不到才降级关键词。
 
 ### 9.4 打包
 
@@ -1036,7 +1526,7 @@ Godot --path game                  → 客户端
 
 ```powershell
 cd backend
-python -m unittest discover -s tests        # 1192 个用例
+python -m unittest discover -s tests        # 1375 个用例
 ```
 
 ### 10.2 KataGo 服务
@@ -1052,7 +1542,7 @@ python -m unittest discover -s tests        # 36 个用例，假引擎
 godot --path game --headless --script res://tests/test_config.gd
 ```
 
-或直接 `run_test_env.bat tests`，它会依次跑后端全量、KataGo 服务全量、20 个前端脚本，并做 `--headless --quit` 自检，最后还原 `game/project.godot`。
+或直接 `run_test_env.bat tests`，它会依次跑后端全量、KataGo 服务全量、23 个前端脚本，并做 `--headless --quit` 自检，最后还原 `game/project.godot`。
 
 > 测试脚本可能使用 Godot 4.7.1 运行并改写 `project.godot` 的 `config/features`；`run_test_env.bat tests` 会自动还原，手动跑脚本后如发现工程版本被改，执行 `run_test_env.bat restore`。
 
@@ -1070,6 +1560,9 @@ godot --path game --headless --script res://tests/test_config.gd
 8. **本地优先、云端可选**：默认本地 LLM/TTS；所有云端地址都可替换为任意 OpenAI 兼容服务。
 9. **程序化 UI**：只保留一个空场景，UI 全部代码生成，主题与布局集中，便于统一改版；代价是 `Main.gd` 很大。
 10. **安全边界**：KataGo 服务默认只监听回环；跨机部署必须配 token 并放在内网/TLS 反代后。
+11. **记忆宁缺毋滥**：情景写入后不可改写，相似内容只共享索引簇；检索按
+    `0.65 相关 + 0.20 新鲜 + 0.15 重要` 打分，只注入前 5 条并明确「仅供参考、不要主动说记得」；
+    低留存情景只休眠、不物理删除。
 
 ---
 
@@ -1079,7 +1572,8 @@ godot --path game --headless --script res://tests/test_config.gd
 - 后端启动时会等待 KataGo 就绪，最长 180 秒；预热期间 8000 端口不监听，属于正常现象。
 - 后端配置在启动时读取；改 LLM、KataGo、TTS 端点后需重启后端。
 - 界面主题切换需要重启客户端。
-- 本地 TTS 冷启动较慢，首次合成可能数十秒；`dev_local.ps1` 会等待 `/health` 就绪。
+- 本地 TTS 冷启动较慢，首次合成可能数十秒；v5.0.2 起 `dev_local.ps1` **默认不等** `/health`，后端起好、语音后台加载；需要等语音就绪时显式加 `-WaitTts`。
+- 双后端热切换：Azure 8000 / Bordeaux 8001 同时常驻，切换只换前端端口（`AzureConfig.effective_backend_url()`），不再杀进程。只有手动单后端模式（`backend\run_server.bat` 仅 8000）才需要在 `assistants.bordeaux.backend_url` 写 8000 退回。
 - 阿里云 TTS 需要 Voice Studio 签发的 Key（`sk-…`），百炼原生 Key 会 401。
 - 流式输出默认关闭；开启后仍以最终 `message` 为准。
 - 长期记忆的 embedding 三件套任一为空时退化为关键词检索。

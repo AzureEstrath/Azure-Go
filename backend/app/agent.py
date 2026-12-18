@@ -6,6 +6,9 @@
 音画同步：``ai_move`` 事件带 ``move`` 坐标，客户端等她「落子宣告」的语音开始播放时本地揭示棋子；
 后端把这一手**已落到内部棋谱**、可见更新延后（``reveal_move()`` 供需要 round-trip 的客户端调用）。
 """
+# 【跨文件】上游：— ｜ 下游：actions.py、adaptive.py、aesthetics.py、coords.py 等 15 个 ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import asyncio
 import random
@@ -24,7 +27,7 @@ from .agent_graph import (
 )
 from .board import GoBoard, SIZE as BOARD_SIZE
 from .config import DRIFT_MAX_LIMIT
-from .emotion import EmotionModel
+from .emotion import EmotionModel, profile_for as emotion_profile
 from .event_log import EventLog
 from .joseki import JosekiRecognizer
 from .llm_chain import chunk_text_of, content_of
@@ -81,6 +84,27 @@ def _clamp_reply_style(v, fallback=REPLY_STYLE_NORMAL) -> int:
 # 触发点只有一处（``main.py`` 的 WS 处理器在 ``hello`` 之后调 ``greet_with_context``），
 # 实例上的 ``_greeted`` 保证**跨重连不重复**。
 GREET_MIN_GAP_DAYS = 1.0
+
+# 主动约战模板（v5.0.9 按助手分语气）：下标 0 = 一两天、1 = 几天、2 = 一周以上。
+# Azure 的三句与 v3.9.0 原文逐字一致（测试锁定「好久不见」）；Snowink 不催开局，
+# 因为她把围棋当副业，玩家回来先关心人再问棋。
+GREET_LINES = {
+    "azure": [
+        "你回来啦~ 上次那盘我还记着呢，要不要再来一局？",
+        "好几天没见你落子了，手痒没有？来一盘吧~",
+        "好久不见啦…我都快记不清你下棋的样子了。要不要来一局，让我看看你有没有长进？",
+    ],
+    "bordeaux": [
+        "你回来啦。上次那盘我还留着，来不来？",
+        "好几天没见你落子了，我有点手痒。来一盘？",
+        "好久不见。棋盘给你留着呢，坐下就能下。",
+    ],
+    "snowink": [
+        "你回来了。想下就下，不想下我陪你先坐一会儿。",
+        "几天没见你落子了。棋盘还在，不急。",
+        "好久不见。不用急着下棋，先说说你最近怎么样？",
+    ],
+}
 
 # —— 发言侧工具（她自己决定要不要查资料）——
 # 计划 02 的规则是「工具只影响怎么说、不影响下哪里」；计划 04 有意放宽（S21）：工具/模型在预算内
@@ -161,6 +185,11 @@ CHAT_FALLBACK_LINES = [
     "嗯…我现在有点迷糊，回头再好好陪你聊。",
     "唔…思路断了，等会儿再慢慢跟你说。",
 ]
+# 全部兜底台词的合集（v5.0.5）：这些句子只可能由我们自己生成，或由模型从聊天历史里照抄。
+# 判「失败」与「不进历史」都用它——否则兜底句会被当成她的正常发言写回历史 / 记忆，
+# 下一轮再喂回模型，模型继续照抄，形成「越聊越只会说兜底句」的自增强循环。
+# 闲置搭话（IDLE_LINES）不在内：那些是普通口头语，模型顺着说一句不算故障。
+FALLBACK_TEXTS = frozenset(GAME_FALLBACK_LINES + CHAT_FALLBACK_LINES)
 
 # —— 聊天事件（v3.8.0，设计 §6.6）：规则式主题裁切，**默认零 LLM** ——
 # 触发点：``chat()`` 里她回复完之后。主题分段＝「时间窗 + 关键词」，摘要是模板句；
@@ -386,11 +415,29 @@ class AzureAgent:
                  adaptive_enabled=False, adaptive_base=adaptive.BASE_DEFAULT,
                  adaptive_spread=adaptive.SPREAD_DEFAULT, adaptive_rng=None,
                  life=None, recall_rng=None, aesthetic_enabled=True):
+        """装配一位助手的全部子服务；**唯一**持有 ``self.st``（一局棋的状态）的地方。
+
+        **输入分四组**：
+        - 硬依赖：``engine``（KataGo 客户端）/ ``llm``（LLM 客户端）；两者都可为 ``None`` 替身。
+        - 输出通道：``bus``（缺省自建 ``EventBus``）/ ``tts``（缺省后端不合成）。
+        - 能力开关：``joseki_teach`` / ``tools_enabled`` / ``emotion_drift`` / ``emotion_style`` /
+          ``stream_tokens`` / ``chat_digest_llm`` / ``aesthetic_enabled``。
+        - 人格与记忆：``memory``（长期记忆）/ ``profile_enabled`` / ``time_aware_enabled`` /
+          ``persona_*`` / ``life`` / ``adaptive_*``。
+        **跨文件**：``main.py`` 的 lifespan 是生产装配点，测试各自注入替身；
+        ``prompts.configure(assistant=…)`` 必须**先于**本构造（两位助手的人设与情绪基线都在那里定）。
+        **硬约束**：构造期**不发任何事件、不碰数据库、不发网络请求**——所有「第一次」都推迟到
+        真正进入回合；这样 headless 测试与截图模式可以安全建实例。
+        """
         self.st = GameState()
         self.katago = engine
         self.llm = llm
         self.bus = bus if bus is not None else events.EventBus()
-        self.mood = EmotionModel()
+        # v5.0.9：按助手取情绪画像（基线 / 事件倍率）——Azure 含蓄、Bordeaux 外放、
+        # Snowink 平淡；表在 ``emotion.EMOTION_PROFILES``，这里不再写二元分支。
+        prof = emotion_profile(getattr(prompts, "assistant_id", "azure"))
+        self.mood = EmotionModel(baseline=prof["baseline"],
+                                 event_scale=float(prof["event_scale"]))
 
         self.joseki_teach = joseki_teach
         # 说话详略（v3.11.1）：``reply_style`` 是唯一真身（0 精简 / 1 适中 / 2 详细）；
@@ -541,8 +588,10 @@ class AzureAgent:
         #    ``load_persona()`` 在 lifespan 里读一次 profile.db 的 persona 表（测试不调用 ⇒ 零变化）。
         self.persona_enabled = bool(persona_enabled)
         # 审美（v4.6.1）：与人格化一起开关；关闭时聊天提示词逐字符不变。
+        # v5.0.9：助手 id 直接透传——审美基线按 azure / bordeaux / snowink 三套取。
         self.aesthetic_enabled = bool(aesthetic_enabled)
-        self._aesthetic = aesthetics.default_state()
+        self._aesthetic_assistant = str(getattr(prompts, "assistant_id", "azure") or "azure")
+        self._aesthetic = aesthetics.default_state(assistant=self._aesthetic_assistant)
         self.persona_rng = persona_rng if persona_rng is not None else random.Random()
         # 关系阶段 / 称呼变化：**默认关**，称呼保持 `prompts.user_name`（默认玩家）不变。
         # 开启后才按局数推进称呼；`persona_address_name` 为空 ⇒ 即便开启也仍用原名。
@@ -747,6 +796,11 @@ class AzureAgent:
     # ================= 事件 =================
 
     def _emit(self, event):
+        """把一条事件交给总线（生产是 ``EventBus``，测试是 ``RecordingBus``）。
+
+        **硬约束**：只做转发——不在这里加工 / 过滤 / 补字段，事件形状一律由 ``events.py``
+        的构造器决定；总线异常由 ``EventBus.publish`` 自己吞掉，不必在这里再包一层。
+        """
         self.bus.publish(event)
 
     # ================= AI 原话去重（8 条窗口，原在 Main.gd） =================
@@ -782,13 +836,22 @@ class AzureAgent:
 
     @staticmethod
     def _pct(v) -> str:
+        """``0.532`` → ``"53.2%"``；**只格式化**，不做 0~1 夹取（输入已由调用方收敛）。"""
         return "%.1f%%" % (v * 100.0)
 
     @staticmethod
     def _llm_failed(t) -> bool:
-        """LLM 调用失败的统一判据（与闲置搭话的兜底判据一致）。"""
+        """LLM 调用失败的统一判据（与闲置搭话的兜底判据一致）。
+
+        v5.0.5：兜底台词本身也一律判失败。她只会在我们生成兜底句时这么说，
+        另一种来源是**从聊天历史里照抄**（历史被兜底句污染后模型会一直复读，
+        表现出来就是「每句都回兜底台词」）。判失败后既不进历史，也不会被当成正常发言。
+        """
         t = (t or "").strip()
-        return t == "" or t.startswith("调用出错") or "脑子有点转不过来" in t
+        if t == "" or t.startswith("调用出错") or "脑子有点转不过来" in t:
+            return True
+        core = speech_text.strip_markers(t)
+        return core in FALLBACK_TEXTS
 
     @staticmethod
     def _fallback_line(kind="game") -> str:
@@ -812,6 +875,9 @@ class AzureAgent:
         **纯函数**（零 LLM、零磁盘、零随机）：不算「好久没来」（不足 ``GREET_MIN_GAP_DAYS`` 天 /
         脏值 / ``NaN`` / ``inf``）⇒ 返回空串（＝这次不打招呼）。台词分三档（一两天 / 几天 / 一周以上），
         每档一句固定模板——本功能一辈子只触发一次，不需要轮换文案。
+
+        v5.0.9：按助手分语气——Azure 保持旧文案逐字不变；Bordeaux 更直白；Snowink 平淡、
+        不催（围棋是副业），所以她的三句都不逼玩家立刻开局。
         """
         try:
             d = float(gap_days)
@@ -823,11 +889,8 @@ class AzureAgent:
             days = int(d)
         except (OverflowError, ValueError):         # inf 之类
             return ""
-        if days < 3:
-            return "你回来啦~ 上次那盘我还记着呢，要不要再来一局？"
-        if days < 7:
-            return "好几天没见你落子了，手痒没有？来一盘吧~"
-        return "好久不见啦…我都快记不清你下棋的样子了。要不要来一局，让我看看你有没有长进？"
+        tier = 0 if days < 3 else (1 if days < 7 else 2)
+        return GREET_LINES.get(str(prompts.assistant_id or "azure"), GREET_LINES["azure"])[tier]
 
     def _update_katago_brief(self, analysis, num_moves):
         """把 KataGo 形势数据整理成一段文字，存进 st.last_katago，供 Azure 上下文使用。"""
@@ -836,7 +899,7 @@ class AzureAgent:
         conv = prompts.to_black_perspective(analysis, num_moves)
         wr = float(conv[0])
         sc = float(conv[1])
-        who = "玩家（黑）稍优" if sc > 0.5 else ("Azure（白）稍优" if sc < -0.5 else "双方接近")
+        who = "玩家（黑）稍优" if sc > 0.5 else ("%s（白）稍优" % prompts.assistant_name if sc < -0.5 else "双方接近")
         s = "黑方（玩家）胜率 %.1f%%；目差 %+.1f 目（正数=黑/玩家领先，含贴目）；整体 %s。" % (wr * 100.0, sc, who)
         own = analysis.get("ownership", [])
         if own:
@@ -848,7 +911,8 @@ class AzureAgent:
                     b += f
                 else:
                     w -= f
-            s += " 实地估算：玩家（黑）约 %.0f 目，Azure（白）约 %.0f 目（按逐点归属估算，仅供参考）。" % (b, w)
+            s += " 实地估算：玩家（黑）约 %.0f 目，%s（白）约 %.0f 目（按逐点归属估算，仅供参考）。" % (
+                b, prompts.assistant_name, w)
         self.st.last_katago = s
 
     def _think_hint(self) -> str:
@@ -885,6 +949,10 @@ class AzureAgent:
 
     @limit_len.setter
     def limit_len(self, v):
+        """旧开关写入：``True`` → 精简档（0），``False`` → 适中档（1）；**详细档（2）写不进来**。
+
+        需要详细档必须直接设 ``reply_style``（``/api/config`` 的 ``reply_style``）。
+        """
         self.reply_style = REPLY_STYLE_BRIEF if bool(v) else REPLY_STYLE_NORMAL
 
     def _phase_messages(self, phase, context, len_note=None) -> list:
@@ -908,6 +976,7 @@ class AzureAgent:
 
     @staticmethod
     def _user_msg(content):
+        """构造一条 user 消息（OpenAI 形状）；集中一处是为了让提示词只闻一种结构。"""
         return {"role": "user", "content": content}
 
     def _len_note(self, teach=False) -> str:
@@ -925,6 +994,11 @@ class AzureAgent:
         return ""
 
     def _moves_with(self, color, gtp):
+        """返回「当前棋谱 + 假想这一手」的**副本**（绝不改 ``st.moves``）。
+
+        **用途**：落子前的模拟分析（``engine.analyze``）/ 合法性预演都拿它，
+        这样「她还在算」时真实棋谱已经包含玩家那一手，但假想手不会污染真实状态。
+        """
         out = list(self.st.moves)
         out.append([color, gtp])
         return out
@@ -959,10 +1033,18 @@ class AzureAgent:
         self._set_busy(False)
 
     def clean_reply(self, text) -> str:
-        """去掉带点位的舞台提示；清洗后为空则退回原文。"""
+        """去掉 mood / 未知 ``[[...]]`` 标记与带点位的舞台提示；**保留 [[tone:...]]**。
+
+        只有 mood 标记、没有正文的回复（典型是情绪小调用的输出）必须返回空串，
+        不能把原文退回给气泡；tone 留给 TTS / 前端语气词层处理，带点位括号的兜底仍保留。
+        """
         if text == "" or text is None:
             return text
-        out = text
+        # 保留 [[tone:...]]（TTS / 前端语气词层要用）；mood / 未知标记必须在这里消失。
+        base = speech_text.strip_non_tone_markers(str(text))
+        if base == "":
+            return ""
+        out = base
         matches = list(self._group_re.finditer(out))
         for m in reversed(matches):              # 从后往前删，避免偏移
             if self._hint_re.search(m.group(0)):
@@ -970,7 +1052,7 @@ class AzureAgent:
         out = out.strip()
         while "\n\n\n" in out:
             out = out.replace("\n\n\n", "\n\n")
-        return out if out != "" else text
+        return out if out != "" else base
 
     async def _reply(self, messages, max_tokens=300, think_mode=None, no_think=False) -> str:
         """所有对外展示的 LLM 回复统一过一遍清洗。
@@ -1017,6 +1099,7 @@ class AzureAgent:
 
     @chain.setter
     def chain(self, v):
+        """测试专用覆盖：赋非 ``None`` 即固定，赋 ``None`` 恢复「每次现取 ``llm.chain``」。"""
         self._chain = v
 
     def _chain_ok(self) -> bool:
@@ -1121,6 +1204,11 @@ class AzureAgent:
         src = self._bind_stream(src, max_tokens)
 
         async def gen():
+            """逐块产出**回答原文**（已过 ``chunk_text_of``，空块跳过）。
+
+            推理段（``reasoning_content`` / think 标记）**不在这里剥**：chunk 会把标签切块，
+            必须由调用方用 ``ThinkStream`` 在累加文本上跨块剥离。
+            """
             async for chunk in src.astream(messages):
                 text = chunk_text_of(chunk)
                 if text != "":
@@ -1230,12 +1318,33 @@ class AzureAgent:
             return ""
         try:
             try:
-                return str(mem.recall_for(str(query or ""), mood=self._mood_axis()) or "")
+                text = str(mem.recall_for(str(query or ""), mood=self._mood_axis()) or "")
             except TypeError:               # 旧替身 / 旧实现只收 query
-                return str(mem.recall_for(str(query or "")) or "")
+                text = str(mem.recall_for(str(query or "")) or "")
+            return self._scrub_fallback_lines(text)
         except Exception as e:                  # noqa: BLE001
             print("[Agent] 长期记忆召回异常（已忽略）：%s" % e)
             return ""
+
+    @staticmethod
+    def _scrub_fallback_lines(text) -> str:
+        """擦掉记忆文本里残留的兜底句（v5.0.5）。
+
+        旧版本把兜底台词当成正常发言写进了长期记忆（episode/chat 摘要），新版本不再写。
+        已经写进库的没法追溯改写，只能在**注入提示词前**再擦一遍——否则模型会照着这些
+        句子复读，表现为「每句都回兜底台词」。记忆条目按字数截断过，所以按「最长的
+        可辨认前缀」匹配，截断成半句的残留也能擦掉。
+        """
+        s = str(text or "")
+        for line in FALLBACK_TEXTS:
+            hit = 0
+            for k in range(len(line), 7, -1):   # 前缀太短会误伤正常台词，最短 8 个字
+                if line[:k] in s:
+                    hit = k
+                    break
+            if hit:
+                s = s.replace(line[:hit], "…")
+        return s
 
     # —— 知识查证（v4.6.0）：查过的资料写成结构化记忆，下一轮相关话题再注入 ——
 
@@ -1509,7 +1618,8 @@ class AzureAgent:
         try:
             remember = getattr(mem, "remember_chat", None)
             if callable(remember):
-                remember(str(user_text or ""), str(reply_text or ""), str(mode or ""), self.mood_payload())
+                remember(str(user_text or ""), str(reply_text or ""), str(mode or ""),
+                         self.mood_payload(), affinity=self._life_fields().get("affinity"))
         except Exception as e:                  # noqa: BLE001
             print("[Agent] 聊天记忆写入异常（已忽略）：%s" % e)
 
@@ -1542,6 +1652,7 @@ class AzureAgent:
             print("[Agent] 最近聊天恢复失败（已忽略）：%s" % e)
             rows = []
         hist = []
+        last_a = ""
         for r in rows:
             if not isinstance(r, dict):
                 continue
@@ -1550,10 +1661,19 @@ class AzureAgent:
             if a:
                 # 旧库里的回复可能还带 [[tone:...]]：恢复上下文前先剥掉，别让模型学着复读。
                 a = speech_text.extract_tone(a)[1].strip()
+            # v5.0.5：兜底句不进上下文。历史一旦被兜底句污染，模型会照着复读，
+            # 表现就是「每句都回兜底台词」且再也恢复不过来（旧库在启动时一起清掉）。
+            if a and self._llm_failed(a):
+                a = ""
+            # 旧库还可能有「同一句连着说好几遍」的自增强残留：只保留第一次，
+            # 否则提示词里同一句占满窗口，模型会继续照抄。
+            if a and a == last_a:
+                a = ""
             if u:
                 hist.append({"role": "user", "content": u[:240]})
             if a:
                 hist.append({"role": "assistant", "content": a[:360]})
+                last_a = a
         if hist:
             # 与局内窗口同量级：最多保留最近 2*limit 条，别把提示词撑爆
             self.st.chat_history = hist[-max(2, int(limit or 8) * 2):]
@@ -1639,7 +1759,10 @@ class AzureAgent:
             parts.append("你现在精神不错：可以主动一点，但别喧宾夺主。")
         if boredom >= 0.62:
             parts.append("你已经有一阵子没和玩家互动：心里有点想说话，但先读空气，别催促。")
-        if affinity >= 0.70:
+        if affinity >= 0.85:
+            parts.append("你们已经很亲近：可以直接表达在意，允许轻轻撒娇或吃醋，"
+                         "但别黏人、别把玩家当私人物品；吃醋只表达一下，不质问。")
+        elif affinity >= 0.70:
             parts.append("你们已经很熟了：语气可以放松、亲近一点，但别腻。")
         elif affinity <= 0.25:
             parts.append("你还在观察玩家：保持一点分寸，别一下子掏心。")
@@ -1875,6 +1998,12 @@ class AzureAgent:
 
     @staticmethod
     def _chat_event(kind) -> str:
+        """聊天粗分类 → ``EmotionModel`` 的事件名（缺省 ``chat_normal``，不猜）。
+
+        映射关系写死在表里：``laugh`` → ``chat_laugh``、``delight`` → ``chat_praise``、
+        ``sad`` → ``chat_sad``、``puzzled`` → ``chat_question``；其余一律普通闲聊。
+        **硬约束**：新增事件名必须同时在 ``emotion.EVENT_DELTAS`` 里有键，否则情绪不会动。
+        """
         return {
             "laugh": "chat_laugh",
             "delight": "chat_praise",
@@ -1887,6 +2016,14 @@ class AzureAgent:
         """玩家是不是在说「随便下下 / 放松点」：只影响情绪事件，不改回复内容。"""
         t = str(text or "").lower()
         return any(kw in t for kw in ["随便", "轻松", "不用认真", "玩玩", "放松", "随便聊"])
+
+    @staticmethod
+    def mentions_other_assistant(text) -> bool:
+        """玩家这句话有没有提到别的助手（v6.0.0 吃醋触发，只看名字，不做语义猜测）。"""
+        t = str(text or "").lower()
+        me = str(prompts.assistant_name or "").lower()
+        return any(name != me and name in t
+                   for name in ("azure", "bordeaux", "snowink"))
 
     @staticmethod
     def chat_emotion(text) -> str:
@@ -1938,6 +2075,11 @@ class AzureAgent:
         return r
 
     def _joseki_logged(self, key) -> bool:
+        """本局是否已经为这个去重键发过声（``st.joseki_log`` 线性查，最多几十条）。
+
+        **硬约束**：只读、不改记录——记账（append）统一在调用它的那一处按 kind 拼好键后做，
+        两者分开是为了「先判重、再决定要不要把整条识别结果丢掉」。
+        """
         return any(str(e.get("key", "")) == key for e in self.st.joseki_log)
 
     def _joseki_emit(self, r, show_card=False, mistake=None, epoch=None):
@@ -2162,6 +2304,7 @@ class AzureAgent:
             return
 
         def run():
+            """逐个退回族计数（同步、可在线程池或就地执行）；``unbump`` 内部已降级不抛。"""
             for f in fams:
                 self.joseki_progress.unbump(f)          # 内部已降级，不会抛
 
@@ -2270,10 +2413,11 @@ class AzureAgent:
             data = {}
         self._persona = data if isinstance(data, dict) else {}
         try:
-            self._aesthetic = aesthetics.sanitize(self._persona.get("aesthetic"))
+            self._aesthetic = aesthetics.sanitize(
+                self._persona.get("aesthetic"), assistant=self._aesthetic_assistant)
         except Exception as e:                      # noqa: BLE001 —— 脏审美状态按基线降级
             print("[Agent] 审美状态读取异常（按基线降级）：%s" % e)
-            self._aesthetic = aesthetics.default_state()
+            self._aesthetic = aesthetics.default_state(assistant=self._aesthetic_assistant)
         try:
             self._interactions = int(self._persona.get("interactions_total") or 0)
         except (TypeError, ValueError):
@@ -2283,9 +2427,36 @@ class AzureAgent:
         if restored:
             self._lingering_mood = restored
 
+    def other_assistant_note(self) -> str:
+        """另一位助手的近况（v4.8.0）：只读自己的其它助手记忆，失败返回空串。"""
+        if not bool(getattr(self, "cross_assistant_enabled", False)):
+            return ""
+        mem = getattr(self, "memory", None)
+        if mem is None or not bool(getattr(mem, "available", False)):
+            return ""
+        try:
+            return str(mem.other_note() or "")
+        except Exception as e:                  # noqa: BLE001 —— 近况提示坏了不该影响出话
+            print("[Agent] 另一位助手近况读取失败（已忽略）：%s" % e)
+            return ""
+
+    def _peers_status_note(self) -> str:
+        """v5.1.3：另外两位主动公开的「情绪 + 一件小事」标签；失败返回空串。"""
+        fn = getattr(self.memory, "peers_status_note", None)
+        if not callable(fn):
+            return ""
+        try:
+            return str(fn() or "")
+        except Exception as e:                  # noqa: BLE001 —— 公开标签失败不影响出话
+            print("[Agent] 同行公开标签读取失败（已忽略）：%s" % e)
+            return ""
+
     def _extra_note(self) -> str:
-        """系统提示词附加段：人格化 + 生命状态 + 情绪语言节奏；都空 ⇒ 空串（提示词逐字符不变）。"""
-        parts = [self.persona_note(), self.life_note(), self.emotion_language_note()]
+        """系统提示词附加段：人格化 + 生命状态 + 情绪语言节奏 + 同行人设 / 公开标签 + 近况；
+        都空 ⇒ 空串（提示词逐字符不变）。"""
+        parts = [self.persona_note(), self.life_note(), self.emotion_language_note(),
+                 prompts.peers_note(prompts.assistant_id), self._peers_status_note(),
+                 self.other_assistant_note()]
         return "\n\n".join(p for p in parts if p)
 
     # ================= 审美（v4.6.1）：基础眼光 + 可发展的偏好 =================
@@ -2296,15 +2467,15 @@ class AzureAgent:
         纯内存、零 IO；不会因为聊天频繁而写库。真正落盘在 ``_learn_and_save_aesthetics``。
         """
         if not self.persona_enabled or not self.aesthetic_enabled:
-            return aesthetics.default_state()
+            return aesthetics.default_state(assistant=self._aesthetic_assistant)
         try:
-            base = aesthetics.sanitize(self._aesthetic)
+            base = aesthetics.sanitize(self._aesthetic, assistant=self._aesthetic_assistant)
             return aesthetics.merge_user_evidence(
                 base, history if history is not None else getattr(self.st, "chat_history", []),
                 player_text)
         except Exception as e:                  # noqa: BLE001 —— 审美状态坏了不该影响出话
             print("[Agent] 审美状态合并失败（已忽略）：%s" % e)
-            return aesthetics.sanitize(self._aesthetic)
+            return aesthetics.sanitize(self._aesthetic, assistant=self._aesthetic_assistant)
 
     def aesthetic_note(self, player_text="", history=None) -> str:
         """聊天用的「你的审美」段；关闭 / 空内容返回空串（系统消息逐字符不变）。"""
@@ -2327,7 +2498,7 @@ class AzureAgent:
         if not self.persona_enabled or not self.aesthetic_enabled:
             return
         try:
-            original = aesthetics.sanitize(self._aesthetic)
+            original = aesthetics.sanitize(self._aesthetic, assistant=self._aesthetic_assistant)
             hist = list(getattr(self.st, "chat_history", []) or [])
             state = aesthetics.merge_user_evidence(original, hist, player_text)
             state, _learned = aesthetics.learn_from_reply(state, reply_text, player_text)
@@ -2346,7 +2517,7 @@ class AzureAgent:
         Azure 自己的语气指令，不引入第二套人格。
         """
         try:
-            return persona.emotion_language_note(self._mood_axis())
+            return persona.emotion_language_note(self._mood_axis(), prompts.assistant_name)
         except Exception as e:                  # noqa: BLE001 —— 语言节奏坏了不该影响出话
             print("[Agent] 情绪语言节奏生成失败（已忽略）：%s" % e)
             return ""
@@ -2385,7 +2556,7 @@ class AzureAgent:
             text = str(player_text or "")
             if text:
                 rows = [p for p in rows if not persona.answers_question(text, p["q"])]
-            return persona.reply_direction_note(self._mood_axis(), rows)
+            return persona.reply_direction_note(self._mood_axis(), rows, prompts.assistant_name)
         except Exception as e:                  # noqa: BLE001 —— 方向提示坏了不该影响出话
             print("[Agent] 回复方向提示生成失败（已忽略）：%s" % e)
             return ""
@@ -2477,7 +2648,7 @@ class AzureAgent:
             "streak": streak,
             "mood": mood,
             "interactions_total": int(self._interactions),
-            "aesthetic": aesthetics.sanitize(self._aesthetic),
+            "aesthetic": aesthetics.sanitize(self._aesthetic, assistant=self._aesthetic_assistant),
         }
         try:
             await asyncio.to_thread(self.profile_store.set_persona, items)
@@ -2654,7 +2825,7 @@ class AzureAgent:
             "summary": summary,
             "meta": {
                 "black": str(getattr(self, "player_name", "") or "玩家"),
-                "white": "Azure",
+                "white": prompts.assistant_name,
                 "source": "game",
                 "notes": [dict(n) for n in self.st.move_notes if isinstance(n, dict)],
                 "losses": [dict(l) for l in self.st.losses if isinstance(l, dict)],
@@ -2681,6 +2852,11 @@ class AzureAgent:
             return 0
 
     def _reset_adaptive(self) -> None:
+        """重开一局时把自适应难度复位到基线（带上当前画像修正）并推一条 ``difficulty``。
+
+        **调用点**：``reset_game``。难度档位是**局内信号**（本局玩家每手表现），开局必须清零，
+        否则上一局被降档的记忆会让新局一开始就放水。
+        """
         self.adaptive.reset(self._difficulty_profile_shift())
         self._emit_difficulty()
 
@@ -2696,6 +2872,11 @@ class AzureAgent:
         self._emit_difficulty("")
 
     def _emit_difficulty(self, reason="") -> None:
+        """推一条 ``difficulty`` 事件（只喂状态栏，不产生台词 / 语音）。
+
+        ``reason`` 空时用 ``adaptive.last_reason``；**任何异常都吞掉**——一个状态事件
+        不许影响对局。
+        """
         try:
             self._emit(events.difficulty(self.adaptive.level, self.adaptive.base,
                                          reason or self.adaptive.last_reason))
@@ -2708,6 +2889,11 @@ class AzureAgent:
             return pick
 
         def legal(gtp: str) -> bool:
+            """给 ``adaptive.choose`` 的合法性回调：``pass`` 只在允许虚着时成立，其余查棋盘。
+
+            这里必须用**真实棋盘**判定（不是引擎候选里的标记）——弱化档位会往下挑候选，
+            挑到非法点会让整回合白跑。
+            """
             if gtp == "pass":
                 return bool(self.st.allow_pass)
             x, y = coords.gtp_to_xy(gtp)
@@ -2791,17 +2977,30 @@ class AzureAgent:
     # =================玩家落子 =================
 
     async def player_move(self, x, y):
-        """玩家落子：点评 → 她思考落子 → 落子后感想。
+        """玩家落子：点评 → 她思考落子 → 落子后感想（一次公开调用 = 三次 ``ainvoke``）。
 
-        多阶段回合：依次跑 ``after_player → own_turn → just_moved`` 三个阶段的图（顺序见
-        ``agent_graph.py``）。前置判定（已忙 / 非法手）留在公开契约里：非法手**不置 busy、不调引擎**，
-        **也不打时间戳**（时间感知的采集点在合法性判定之后，修复轮 1 / I-1），
+        **输入**：``x`` / ``y`` 为内部坐标（0..18，x=列、y=行）；非法手**不抛异常**，只走拒绝分支。
+        **输出**：无返回值——结果全部经 WS 事件送达（``state`` / ``message`` / ``ai_move`` /
+        ``speech``，可能另有 ``estimate`` / ``ownership`` / ``joseki`` / ``tool``）。
+        **跨文件**：``_player_move_turns`` → ``agent_graph.py`` 的 ``PHASE_AFTER_PLAYER →
+        PHASE_OWN_TURN → PHASE_JUST_MOVED``（阶段顺序与提示词装配都在图里）；
+        ``board.is_legal`` → ``board.py``；``_emit_line`` → ``speech_text.py`` 清洗 → ``tts.py``
+        合成；``mark_move_time`` / ``_mood_event`` → 时间感知与 ``emotion.py``。
+
+        多阶段回合：依次跑三个阶段的图。前置判定（已忙 / 非法手）留在公开契约里：非法手
+        **不置 busy、不调引擎**，**也不打时间戳**（时间感知的采集点在合法性判定之后，修复轮 1 / I-1），
         只发一条可读提示 + 权威快照让界面撤销乐观落子。提示**也是台词**：走 ``_emit_line``（T20①），
         开局一次 ``_new_turn()`` 给配对的 ``speech`` 一个干净的 ``turn_id`` / ``seq``。
 
         这里把 ``state`` **放在提示之前**（与旧顺序相反，有意为之）：前端只在收到 WS 的 ``state``
         时才 ``board.set_stones`` 重同步，而 ``_emit_line`` 里的合成要等（最快 1~3 秒、失败最坏
         30 秒）——先推快照，界面才不会把这一手不成立的子留在棋盘上。
+
+        **硬约束**：① ``busy`` 由本方法拥有，``finally`` 的 ``_clear_busy(owner)`` 只清自己那份
+        （不误解开后来新回合的锁）；② ``finally`` 里必须 ``_flush_pending_speech`` 把延后合成的
+        点评语音收口——绝不留一条后台合成拖到下一轮、把配对 ``seq`` 错配给新台词；③ 三阶段共用
+        一个 ``token``（``begin_epoch``），看门狗超时后整代作废，``_player_move_turns`` 在每个
+        ``await`` 之后核对，剩余阶段一个都不跑。
         """
         if self.busy:
             return
@@ -3206,7 +3405,16 @@ class AzureAgent:
     # ================= 其余功能 =================
 
     async def hint(self):
-        """💡 提示：给方向性提示，不直接说坐标（顺序见 ``agent_graph.py`` 的 observe 阶段）。"""
+        """💡 提示：给方向性提示，不直接说坐标（顺序见 ``agent_graph.py`` 的 observe 阶段）。
+
+        **输入**：无（局面一律从 ``self.st`` 取，调用方不传任何参数）。
+        **输出**：无返回值；一条 ``AI_COMMENT`` 台词经 ``_emit_line`` 发送，可能先有 ``tool`` 事件。
+        **跨文件**：``_turn(PHASE_OBSERVE)`` → ``agent_graph._SPEAK[PHASE_OBSERVE]``；
+        ``tools.katago_analyze`` / ``joseki_lookup`` / ``board_query`` 只在 ``tools_enabled``
+        时由条件边工具轮调用（``tools.py``），工具原文永不进台词。
+        **硬约束**：异常必须降级成兜底台词后返回，``busy`` 在 ``finally`` 里归位——
+        任何一条路径都不许让棋盘永久锁死。
+        """
         if self.busy:
             return
         owner = self._set_busy(True)
@@ -3221,7 +3429,15 @@ class AzureAgent:
             self._clear_busy(owner)
 
     async def analyze_position(self):
-        """局面分析：以 Azure（执白）的视角解读局势（顺序见 ``agent_graph.py`` 的 analyze 阶段）。"""
+        """局面分析：以 Azure（执白）的视角解读局势（顺序见 ``agent_graph.py`` 的 analyze 阶段）。
+
+        **输入**：无（局面与历史分析都取自 ``self.st``，空盘直接给一句提示、不跑图）。
+        **输出**：无返回值；一条分析台词经 ``message`` 发送，可能先有 ``estimate`` / ``ownership``
+        与 ``tool`` 事件（点目 / 归属图只能喂前端，原文永不进台词）。
+        **跨文件**：``_turn(PHASE_ANALYZE)`` → ``agent_graph.py``；``engine.analyze`` → ``engine.py``
+        → KataGo 云服务；``prompts.board_summary`` → 局面素材拼装。
+        **硬约束**：异常必须降级成兜底台词后返回，``busy`` 在 ``finally`` 里归位。
+        """
         if self.busy:
             return
         if not self.st.moves:
@@ -3242,7 +3458,19 @@ class AzureAgent:
     async def chat(self, text, mode="game"):
         """自由聊天（顺序见 ``agent_graph.py`` 的 chat 阶段）。
 
-        ``mode`` 只用于共享记忆：``pet``（桌宠聊天面板）或 ``game``（围棋内聊天）。
+        **输入**：``text`` 为玩家原话（``None`` / 全空白直接返回）；``mode`` 只用于事件来源与共享
+        记忆标注：``pet``（桌宠聊天面板）或 ``game``（围棋内聊天）。
+        **输出**：无返回值；回复经 ``finalize`` 发 ``message`` + ``speech``，另可能推 ``mood`` /
+        ``difficulty`` / ``memory``。
+        **跨文件**：``PHASE_CHAT`` → ``agent_graph.py``（``prepare`` 装配 ``prompts.py`` 的聊天段，
+        ``memory_service.recall_for`` 两级召回）；``lanes.LANE_FOREGROUND`` → ``lanes.py``
+        （前台回合令牌，后台情绪小调用要让路）；``_record_chat_events`` → ``event_log.py``；
+        ``chat_emotion`` / ``_mood_event`` → ``emotion.py``。
+
+        **硬约束**：① 开头 ``cancel_background_llm()`` 先让后台情绪小调用释放生成锁，新聊天优先；
+        ② 玩家原话在跑图**之前**入 ``st.chat_history``，失败 / 复读只挡助手侧写入（v5.0.5）；
+        ③ ``_record_chat_events`` 必须在 ``busy`` 归位**之后**且过 ``epoch_ok(token)``——
+        看门狗刚超时 / 本回合被新调用作废时不再写事件；④ ``busy`` 与 ``lanes`` 都在 ``finally`` 收口。
         """
         self.cancel_background_llm()          # v4.2.8：新聊天优先，先让后台情绪小调用让出生成锁
         if self.busy:
@@ -3261,6 +3489,14 @@ class AzureAgent:
         if ev == "chat_normal" and self.is_casual_chat(text):
             ev = "casual_play"                     # 「随便下下」：一起松下来，不是普通闲聊
         self._mood_event(ev, "，对面说：「%s」" % text[:40].strip())
+        # v6.0.0 好感：被夸是实打实的好感事件；提到别的助手只在高好感时轻轻吃醋，
+        # 且走 jealous 事件（不扣好感），避免负反馈。
+        if kind == "delight":
+            self._life_touch("praised", source=mode, summary=text)
+        if (self.mentions_other_assistant(text)
+                and float(self._life_fields().get("affinity", 0.35)) >= 0.65):
+            self._life_touch("jealous", source=mode, summary=text)
+            self._mood_event("jealous")
         owner = self._set_busy(True)
         self._new_turn()
         token = self.begin_epoch()
@@ -3331,9 +3567,14 @@ class AzureAgent:
     async def idle_remark(self, mode="game"):
         """闲置搭话：玩家一段时间没动静时，Azure 主动说一句短话。
 
-        同样走看门狗（超时也解锁 + 前推一代），只是它**不进 busy**：与今天一致（空闲搭话不锁棋盘）。
-        注意「新的公开调用会 ``begin_epoch()``」顺带带来了一个既有语义的加强：玩家一回来就落子时，
-        还在途的走神搭话那一代随即作废，它那句就不再冒出来——与前端「走神搭话可整批作废」一致。
+        **输入**：``mode`` 仅用于事件来源标注（``game`` / ``pet``）。
+        **输出**：无返回值；一条 ``ai_idle`` 台词（前端可整批作废，见 ``Main._cancel_idle_speech``）。
+        **跨文件**：``PHASE_IDLE`` → ``agent_graph.py``；``_digest_chat_llm`` → 规则式 / LLM 聊天
+        摘要（``chat_digest_llm=true`` 才真的多一次 LLM 调用）；``_life_touch`` → ``life.py``。
+
+        **硬约束**：**不进 busy**——空闲搭话不锁棋盘（与 ``peer_remark`` 同一条通道）；仍走
+        ``_turn_guard`` 看门狗（超时也解锁 + 前推一代）。玩家一回来就落子时 ``begin_epoch()``
+        让在途那一代作废，这一句就不再冒出来——与前端「走神搭话可整批作废」一致。
         """
         if self.busy:
             return
@@ -3356,6 +3597,9 @@ class AzureAgent:
             return
         title = str(info.get("fg_title", "")) if isinstance(info, dict) else ""
         self._life_touch("peer", source=mode, summary=title)
+        # v6.0.0：陪伴模式的快速窥屏另记一次 companion（小幅好感），普通走神不记。
+        if isinstance(info, dict) and bool(info.get("fast", False)):
+            self._life_touch("companion", source=mode, summary=title)
         self._new_turn()
         token = self.begin_epoch()
         await self._turn_guard(
@@ -3363,11 +3607,21 @@ class AzureAgent:
                                     "mode": str(mode or "game")}), token)
 
     async def summarize(self, note=""):
-        """对局总结（顺序见 ``agent_graph.py`` 的 summary 阶段）。
+        """对局总结（顺序见 ``agent_graph.py`` 的 summary 阶段），也是本局唯一的落盘口。
+
+        **输入**：``note`` 为玩家可选备注（原样进提示词与棋谱库）；空盘直接回「还没下过棋呢~」。
+        **输出**：无返回值；总结台词经 ``message`` 发送，随后四个写入点各自落盘。
+        **跨文件**：``PHASE_SUMMARY`` → ``agent_graph.py``；``_persist_game`` → ``profile_store.py``
+        （本局记录 + 融合画像）；``_persist_library`` → ``game_store.py``（棋谱库，与画像开关解耦）；
+        ``_persist_persona`` → ``profile_store.py`` 的 persona 表；``_digest_chat_llm`` → 聊天摘要。
 
         v3.9.0（Q7）：这一回合跑完之后，若 ``profile_enabled`` 且装配了画像库，就把**本局记录**
         （``games`` 表）与**融合后的画像**（``profile`` 表）落盘——素材由 ``_prepare_summary``
         备在终态的 ``data`` 里（那一格不存在就什么都不写）。两次库操作都走 ``to_thread``。
+
+        **硬约束**：四个写入点全部在 ``busy`` 归位**之后**，且每个都先过 ``epoch_ok(token)``——
+        看门狗超时 / 被新回合作废的这一代一个字都不落盘；所有库操作必须
+        ``await asyncio.to_thread(...)``，绝不在事件循环里直接碰 SQLite / embedding。
         """
         if self.busy:
             return
@@ -3457,6 +3711,17 @@ class AzureAgent:
         self._emit(events.message(events.AI, "嗯~ 那我们退回第%d手，重新想想…" % len(self.st.moves)))
 
     def reset_game(self, silent=False):
+        """重开一局：前推一代 → 清本局状态 → 复位自适应 / 门控 / 采集器 → 保留「允许虚着」→ 推快照。
+
+        **输入**：``silent=True`` 时**不发**那句「嗯~ 重新来吧...」（从主界面进对局用），
+        但 ``state`` 快照照发。
+        **跨文件**：``state.reset``（本局字段）、``_reset_adaptive``、``event_log.reset``、
+        ``mood.carry`` / ``mood.reset``（情绪余温）、``life.py``（``game_start`` 事件）。
+        **硬约束**：① 开头 ``begin_epoch()``——新一局开始，上一代还在后台收尾的迟到写入一律作废；
+        ② ``allow_pass`` **跨局保留**（它是玩家设的配置项，不属于某一局，先存后写回）；
+        ③ ``_reveal_pending`` / ``_drift_pending`` 必须清空，否则新局第一份
+        ``state`` 会按「有一手等着 reveal」处理，前端要等一次永远不会来的语音。
+        """
         # v3.7.0：开新一代——新一局开始，上一代（可能还在后台收尾）的迟到写入一律作废
         self.begin_epoch()
         self._life_touch("game_start", source="game")
@@ -3504,6 +3769,12 @@ class AzureAgent:
             self._emit(events.message(events.AI, "嗯~ 重新来吧..."))
 
     def set_allow_pass(self, v):
+        """切换「允许她虚着」：改内存标志 → 说一句确认 → 推快照（**同步方法，不发 speech**）。
+
+        **跨文件**：``main.py`` 的 ``POST /api/config``；前端设置面板的开关。
+        **硬约束**：台词是纯文字（与 ``undo`` / ``reset_game`` 一致：同步方法里补语音会引入
+        ``await`` 与端点改造）；``state`` 必须跟着发——``allow_pass`` 在前端快照里有一格。
+        """
         self.st.allow_pass = bool(v)
         self._emit(events.message(events.AI, "好~ 那这局我允许自己虚着。" if v else "嗯，这局我不会虚着，会认真陪你下。"))
         self._emit(events.state(self.st.payload()))

@@ -1,3 +1,5 @@
+## 【跨文件】上游：—
+## 　　　　　下游：—
 class_name JosekiCard
 extends Control
 ## 定式参考图卡片：浮在 3D 棋盘上方的小棋盘浮层（2D Control，不进任何侧栏）。
@@ -78,6 +80,7 @@ var _dismissed_kind := ""
 var _dragging := false         # 左键按住拖动中
 var _hover_close := false      # 鼠标悬在关闭热区上（只影响画法，不动逻辑）
 
+## 建卡片的固定属性（树外也成立）：吞鼠标、拖动光标、提示语与卡片尺寸
 func _init() -> void:
 	# 树外也成立的属性：门卫不看场景树（U13）。鼠标只在自己矩形内被吃掉（U40）
 	mouse_filter = Control.MOUSE_FILTER_STOP
@@ -85,10 +88,12 @@ func _init() -> void:
 	tooltip_text = "定式参考图（可拖动）"
 	size = Vector2(CARD_W, CARD_H)
 
+## 入场：开逐帧处理（兜底 TTL 靠它推进），并按当前纯数据同步一次显隐
 func _ready() -> void:
 	set_process(true)                                       # 兜底 TTL 每帧推进（树外由门卫直接调 _tick）
 	_sync_visual()
 
+## 每帧调 `_tick` 推进兜底 TTL：久无新事件就自己收起（树外门卫直接调 `_tick`）
 func _process(delta: float) -> void:
 	_tick(delta)
 
@@ -281,6 +286,7 @@ func _pos_of_next(v) -> Vector2i:
 		return _pos_clamped(int(a[0]), int(a[1]))
 	return _pos_of(v)
 
+## 校验棋盘坐标：越界返回 INVALID 哨兵（不画、不计数、不抛）
 func _pos_clamped(x: int, y: int) -> Vector2i:
 	if x < 0 or y < 0 or x >= GRID or y >= GRID:
 		return INVALID
@@ -300,6 +306,7 @@ func _sync_visual() -> void:
 	visible = _active
 	queue_redraw()                             # 不动 modulate：淡出只由 `_dim` 作用在外壳上
 
+## 切换避让态：值变化时同步 `_dim`（外壳亮度）并重绘；不变直接返回
 func _set_faded(v: bool) -> void:
 	if _faded == v:
 		return
@@ -333,6 +340,7 @@ func _mistake_cell() -> Vector2i:
 
 # ================= 绘制（不推演出任何后端没给的结论） =================
 
+## 绘制入口：先画投影与纸面壳（只有壳吃 `_dim`），再画头部、小棋盘与候选图例
 func _draw() -> void:
 	var whole := Rect2(Vector2.ZERO, Vector2(CARD_W, CARD_H))
 	# 投影（壳的一部分，跟着 dim 一起淡）：纸压在桌面上的一点点厚度
@@ -372,7 +380,7 @@ func _draw_header(f: Font) -> void:
 			draw_rect(seal, Color(seal_col, _dim), true)
 			draw_rect(seal, Color(seal_col.darkened(0.35), _dim), false, 1.0)
 			draw_string(f, Vector2(seal.position.x, seal.position.y + 15.0), badge,
-					HORIZONTAL_ALIGNMENT_CENTER, seal.size.x, 12, GufengTheme.PAPER_WARM)
+					HORIZONTAL_ALIGNMENT_CENTER, seal.size.x, 12, Color(1.0, 0.98, 0.94, 0.96))
 	# 关闭 ×：悬停时给一层淡墨底（光标形状在 `_gui_input` 里切）
 	if _hover_close:
 		var hsb := StyleBoxFlat.new()
@@ -481,19 +489,23 @@ func _draw_legend(f: Font) -> void:
 		x += w + 14.0
 		shown += 1
 
+## 小棋盘左上角在卡片内的坐标（内边距 + 头部高度 + 留白）
 func _grid_origin() -> Vector2:
 	return Vector2(PAD, HEAD_H + GRID_GAP)
 
+## 小棋盘相邻线的间距：按当前取景窗口的路数均分可用宽度
 func _grid_step() -> float:
 	var win := view_window()
 	return (CARD_W - PAD * 2.0) / float(int(win["size"]) - 1)
 
+## 棋盘格 → 卡片内像素坐标：先减去窗口原点，再按格距放大
 func _cell_pos(p: Vector2i) -> Vector2:
 	var win := view_window()
 	var o: Vector2i = win["origin"]
 	var s := _grid_step()
 	return _grid_origin() + Vector2(float(p.x - o.x) * s, float(p.y - o.y) * s)
 
+## 手顺条目的颜色：`c` 以 W 开头（不分大小写）算白子，其余一律按黑子画
 func _stone_color(it) -> Color:
 	if typeof(it) == TYPE_DICTIONARY and str((it as Dictionary).get("c", "")).to_upper().begins_with("W"):
 		return STONE_W
@@ -519,6 +531,7 @@ func _drag_step(rel: Vector2, left_pressed: bool) -> void:
 func _clamp_pos(p: Vector2, vp: Vector2) -> Vector2:
 	return p.clamp(Vector2(48.0 - CARD_W, 0.0), Vector2(vp.x - 48.0, vp.y - 48.0))
 
+## 卡片内鼠标：左键点关闭热区优先于拖动，其余拖拽移动（限在视口内）；移动时只更新悬停光标
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton

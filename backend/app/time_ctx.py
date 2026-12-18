@@ -32,6 +32,9 @@ dict，交给 ``prompts.time_note`` 渲染成提示词里的**时间块**（插�
 今天这一局还没下完（session 就在今天）⇒ ``1``（分支 ② 的口语口径），否则 ``0``（诚实：一局都没有）；
 给了元素但全是脏值 ⇒ 判不出来，同样**不产出**。
 """
+# 【跨文件】上游：agent.py ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import datetime
 import math

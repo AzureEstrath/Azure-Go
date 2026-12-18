@@ -10,6 +10,9 @@ OCR 用 RapidOCR（缺失时回退 PaddleOCR），VLM 优先走 GPU 常驻 llama
 结果 JSON：ok/is_game/fg_title/fg_pid/ocr/vlm/vlm_via/ms[/ocr_error/vlm_error/error]，
 旁边会留一份 <result>.log 便于排查。
 """
+# 【跨文件】上游：— ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 import argparse
 import ctypes
 import io
@@ -21,14 +24,14 @@ import traceback
 from pathlib import Path
 
 def _find_root(start: Path) -> Path:
-    """从本脚本所在目录向上找含 models/ 的根（仓库内 models 通常在外层 D:\\KataGo，而非 AzureGo-Creative）。"""
+    """从本脚本所在目录向上找含 models/ 的根（仓库内 models 通常在外层 D:\\CompassistantGo，而非 AzureGo-Creative）。"""
     for p in [start, *start.parents]:
         if (p / "models").is_dir():
             return p
     return start.parent
 
 
-ROOT = _find_root(Path(__file__).resolve().parent)     # 开发机 = D:\KataGo
+ROOT = _find_root(Path(__file__).resolve().parent)     # 开发机 = D:\CompassistantGo
 OCR_DIR = ROOT / "models" / "OCR"
 VLM_GGUF = ROOT / "models" / "Qwen2.5-VL-3B-Instruct-IQ4_NL.gguf"
 MMPROJ_CANDIDATES = [
@@ -66,8 +69,17 @@ def parse_args():
     ap.add_argument("--vlm-url", default="",
                     help="VLM 服务地址（OpenAI 兼容，形如 http://127.0.0.1:8090/v1）；"
                          "为空或调用失败时回退到本地 llama_cpp（CPU）")
+    ap.add_argument("--vlm-key", default="", help="云端 VLM API Key（留空=不带 Authorization）")
+    ap.add_argument("--vlm-model", default="", help="云端 VLM 模型 id（本机 llama-server 留空）")
+    ap.add_argument("--ocr-mode", choices=["local", "api", "off"], default="local",
+                    help="屏幕文字识别方式：local=本地 RapidOCR/PaddleOCR；"
+                         "api=云端 VLM API 读屏文字（不加载本地 OCR 模型）；off=不识别文字")
+    ap.add_argument("--no-local-fallback", action="store_true",
+                    help="API 版：VLM API 失败时不再回退本地 llama_cpp（保证不碰任何本地模型）")
     ap.add_argument("--peek-behind", action="store_true",
                     help="前台是桌宠进程时，改为窥探 Z 序后一个非桌宠窗口（桌宠右键手动窥屏用）")
+    ap.add_argument("--fast", action="store_true",
+                    help="陪伴模式（v6.0.0）：最长边 512、OCR 文本够用就跳过 VLM、VLM 只给 64 tokens")
     return ap.parse_args()
 
 
@@ -289,6 +301,11 @@ VLM_PROMPT = ("这是一张电脑屏幕截图。用一两句简短的中文描�
               "如果画面以聊天 / 支付 / 账号为主，只说「他在处理私人的事情」。"
               "别猜人物身份，不超过50字。")
 
+# API 版 OCR（v6.0.5）：云端视觉模型读屏文字，替代本地 RapidOCR/PaddleOCR。
+OCR_PROMPT = ("请逐行读出这张电脑屏幕截图上的所有可见文字（按从上到下、从左到右），"
+              "用「 | 」分隔，不要总结、不要描述画面、不要编造；没有文字就只回答「无」。")
+OCR_SYSTEM = "你是屏幕文字提取助手，只输出图片里真实可见的文字。"
+
 
 def _img_to_b64(img, max_side):
     """缩到 max_side 长边并按生产参数编码 JPEG，返回 (base64, 缩放后图)"""
@@ -302,17 +319,20 @@ def _img_to_b64(img, max_side):
 
 
 def run_vlm_api(img, max_side, url, timeout=120.0, prompt=VLM_PROMPT, max_tokens=80,
-                system="你是一个简短的画面描述助手，始终用简体中文回答。"):
-    """截图 → llama-server（OpenAI 兼容）的中文描述（GPU 常驻服务）。
+                system="你是一个简短的画面描述助手，始终用简体中文回答。",
+                api_key="", model=""):
+    """截图 → OpenAI 兼容视觉接口（本机 llama-server 或云端 VLM API）的中文回答。
 
     ``prompt`` / ``max_tokens`` / ``system`` 可覆盖：资料文件扫描会用更长、更结构化的
     提取提示词；默认值与窥屏路径完全一致。
+    v6.0.5：支持云端 API —— ``api_key`` 非空时带 ``Authorization: Bearer``，
+    ``model`` 非空时用真实模型 id（本机 llama-server 不校验 model，仍可用 "vlm"）。
     """
     import urllib.request
 
     b64, _ = _img_to_b64(img, max_side)
     payload = {
-        "model": "vlm",
+        "model": str(model or "").strip() or "vlm",
         "messages": [
             {"role": "system", "content": system},
             {"role": "user", "content": [
@@ -323,10 +343,14 @@ def run_vlm_api(img, max_side, url, timeout=120.0, prompt=VLM_PROMPT, max_tokens
         "max_tokens": max(1, int(max_tokens)),
         "temperature": 0.3,
     }
+    headers = {"Content-Type": "application/json"}
+    key = str(api_key or "").strip()
+    if key:
+        headers["Authorization"] = "Bearer " + key
     req = urllib.request.Request(
         url.rstrip("/") + "/chat/completions",
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers=headers,
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
@@ -361,6 +385,10 @@ def run_vlm_cpu(img, max_side, prompt=VLM_PROMPT, max_tokens=100):
 def main() -> int:
     _hide_console()
     args = parse_args()
+    fast = bool(args.fast)
+    # 陪伴模式：更小的图 = 更快的 OCR / VLM；长边 512 对「在玩什么」已经够用。
+    max_side = 512 if fast else max(120, int(args.max_side or 768))
+    vlm_tokens = 64 if fast else 80
     t0 = time.time()
     logf = open(str(args.out) + ".log", "w", encoding="utf-8")
 
@@ -372,7 +400,7 @@ def main() -> int:
 
     ensure_dpi()
     result = {"ok": False, "is_game": False, "fg_title": "", "fg_pid": 0,
-              "ocr": "", "vlm": "", "ms": {}}
+              "ocr": "", "vlm": "", "fast": fast, "ocr_ms": 0, "vlm_ms": 0, "ms": {}}
     try:
         title, pid, rect = foreground_window()
         is_game = (args.game_pid > 0 and pid == args.game_pid) or "azure" in title.lower()
@@ -393,11 +421,33 @@ def main() -> int:
             log("截图 %dx%d" % img.size)
             if args.shot:
                 img.save(args.shot)
-            if OCR_DIR.exists():
+            ocr_mode = str(getattr(args, "ocr_mode", "local") or "local")
+            if ocr_mode == "api":
+                # API 版（v6.0.5）：不加载任何本地 OCR 模型，用云端 VLM 读屏文字。
+                if not args.vlm_url:
+                    log("OCR API 模式缺少 --vlm-url：跳过文字识别")
+                else:
+                    t = time.time()
+                    try:
+                        result["ocr"] = run_vlm_api(
+                            img, max_side, args.vlm_url, timeout=60.0,
+                            prompt=OCR_PROMPT, max_tokens=400, system=OCR_SYSTEM,
+                            api_key=args.vlm_key, model=args.vlm_model).replace("\n", " ")[:600]
+                        result["ocr_via"] = "api"
+                        result["ms"]["ocr"] = int((time.time() - t) * 1000)
+                        result["ocr_ms"] = result["ms"]["ocr"]
+                        log("OCR-API(%dms)：%s" % (result["ms"]["ocr"], result["ocr"][:120]))
+                    except Exception as e:         # noqa: BLE001
+                        result["ocr_error"] = repr(e)
+                        log("OCR-API 失败：%r" % e)
+            elif ocr_mode == "off":
+                log("OCR 已关闭（ocr_mode=off）")
+            elif OCR_DIR.exists():
                 t = time.time()
                 try:
-                    result["ocr"] = run_ocr(load_ocr(), img)
+                    result["ocr"] = run_ocr(load_ocr(), img, max_side=max_side)
                     result["ms"]["ocr"] = int((time.time() - t) * 1000)
+                    result["ocr_ms"] = result["ms"]["ocr"]
                     log("OCR(%dms)：%s" % (result["ms"]["ocr"], result["ocr"][:120]))
                 except Exception as e:             # noqa: BLE001
                     result["ocr_error"] = repr(e)
@@ -405,27 +455,36 @@ def main() -> int:
                     traceback.print_exc()
             else:
                 log("OCR 模型目录缺失：%s" % OCR_DIR)
-            if VLM_GGUF.exists() or args.vlm_url:
+            # 陪伴模式：OCR 已读到足够文字就跳过 VLM（VLM 是主要耗时）；隐私过滤在游戏侧照旧。
+            skip_vlm = fast and len(str(result["ocr"]).strip()) >= 24
+            if skip_vlm:
+                log("陪伴模式：OCR 文本已够用，跳过 VLM")
+            elif VLM_GGUF.exists() or args.vlm_url:
                 t = time.time()
                 try:
                     if args.vlm_url:
                         try:
-                            text = run_vlm_api(img, args.max_side, args.vlm_url)
+                            text = run_vlm_api(img, max_side, args.vlm_url, max_tokens=vlm_tokens,
+                                               api_key=args.vlm_key, model=args.vlm_model)
                             via = "api"
                         except Exception as e:     # noqa: BLE001
+                            if fast or args.no_local_fallback:
+                                raise                  # 陪伴模式 / API 版不做 CPU 慢回退，直接放弃这次 VLM
                             log("[peek] VLM API 调用失败（%r），回退 CPU 本地推理" % e)
-                            text = run_vlm_cpu(img, args.max_side)
+                            text = run_vlm_cpu(img, max_side)
                             via = "cpu"
                     else:
-                        text = run_vlm_cpu(img, args.max_side)
+                        text = run_vlm_cpu(img, max_side, max_tokens=48 if fast else 100)
                         via = "cpu"
                     result["vlm"] = text
                     result["vlm_via"] = via
                     result["ms"]["vlm"] = int((time.time() - t) * 1000)
+                    result["vlm_ms"] = result["ms"]["vlm"]
                     log("VLM(%dms, %s)：%s" % (result["ms"]["vlm"], via, text))
                 except Exception as e:             # noqa: BLE001
                     result["vlm_error"] = repr(e)
                     result["ms"]["vlm"] = int((time.time() - t) * 1000)
+                    result["vlm_ms"] = result["ms"]["vlm"]
                     log("VLM 失败：%r" % e)
                     traceback.print_exc()
             else:

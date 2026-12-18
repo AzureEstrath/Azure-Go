@@ -2,11 +2,31 @@
   "_说明": "云端模型（LLM / 语音 TTS）与远程后端服务的地址与参数；KataGo 由独立部署的云服务提供（katago_url，部署见 README「KataGo 服务部署」）。打包发布时把本文件放在与可执行文件同一目录即可覆盖。",
   "adaptive_difficulty": false,
   "adaptive_difficulty_base": 3,
+  "assistants": {
+    "bordeaux": {
+      "tts_local_voice": "azure",
+      "tts_pitch": 0.98,
+      "tts_voice": "中文女",
+      "ui_theme": "bordeaux",
+      "vrm_path": "Bordeaux.vrm"
+    },
+    "snowink": {
+      "tts_local_voice": "azure",
+      "tts_pitch": 0.99,
+      "tts_voice": "中文女",
+      "ui_theme": "snowink_rain",
+      "vrm_path": "Snowink.vrm"
+    }
+  },
   "auto_plan_days": 7.0,
   "auto_plan_enabled": true,
   "auto_start_services": true,
+  "avatar_glow": 0.2,
   "backend_url": "http://127.0.0.1:8000",
   "chat_digest_llm": false,
+  "companion_enabled": false,
+  "companion_pace": "normal",
+  "cross_assistant_enabled": true,
   "drift_base": 0.03,
   "embed_api_key": "",
   "embed_backfill": true,
@@ -15,7 +35,7 @@
   "embed_cache_size": 512.0,
   "embed_local_ctx": 512.0,
   "embed_local_gpu_layers": 0.0,
-  "embed_local_model": "D:\\KataGo\\models\\qwen3-Embedding.gguf",
+  "embed_local_model": "D:\\CompassistantGo\\models\\qwen3-Embedding.gguf",
   "embed_local_threads": 8.0,
   "embed_mode": "local",
   "embed_model": "qwen3-embedding",
@@ -28,6 +48,7 @@
   "katago_timeout_ms": 30000.0,
   "katago_token": "",
   "katago_url": "http://127.0.0.1:8100",
+  "launch_style": "ribbon_light",
   "llm_api_key": "",
   "llm_base_url": "http://localhost:8080/v1",
   "llm_extra_body": {
@@ -57,7 +78,7 @@
   "pet_chat_think_level": 2,
   "pet_chat_tts_prebuilt": true,
   "pet_enabled": true,
-  "pet_height": 160,
+  "pet_height": 120,
   "profile_enabled": false,
   "prompt_phase_notes": {
 
@@ -89,7 +110,7 @@
   "tts_api_key": "",
   "tts_base_url": "",
   "tts_batch_speak": false,
-  "tts_enabled": true,
+  "tts_enabled": false,
   "tts_limit_len": true,
   "tts_local_api_key": "",
   "tts_local_base_url": "http://127.0.0.1:9880/v1",

@@ -22,6 +22,7 @@ func _check(name: String, ok: bool) -> void:
 
 func _run() -> void:
 	print("[view] 视角便捷 + 悬停坐标/手数自检（文案三分支 / move_seq 推手数 / 四角 / 回初始取景）")
+	test_turn_status_text()
 	test_tip_text_for_empty_point()
 	test_tip_text_for_occupied_point_includes_move_number()
 	test_tip_text_outside_board_is_empty()
@@ -64,6 +65,20 @@ func test_tip_text_outside_board_is_empty() -> void:
 			Board3D.tip_text_at(-1, 0, 0) == "" and Board3D.tip_text_at(19, 0, 0) == ""
 			and Board3D.tip_text_at(0, -1, 0) == "" and Board3D.tip_text_at(0, 19, 0) == "")
 	_check("① 盘外即便带手数也给空串（不硬造坐标）", Board3D.tip_text_at(-3, 30, 9) == "")
+
+## ⑨b 对局进度文案（v5.0.2）：第几手 / 谁刚落子 / 下一步轮到谁 / 她思考中。
+func test_turn_status_text() -> void:
+	var m := preload("res://scripts/ui/Main.gd")
+	_check("⑨b 空盘：第 0 手、轮到玩家黑",
+		m.turn_status_text(0, "", "", false) == "第 0 手 · 轮到你（黑）落子")
+	_check("⑨b 玩家刚落黑 D16：等她白",
+		m.turn_status_text(1, "black", "D16", false).contains("黑 D16")
+		and m.turn_status_text(1, "black", "D16", false).contains("等她（白）落子"))
+	_check("⑨b 她刚落白 Q16：轮到玩家黑",
+		m.turn_status_text(2, "white", "Q16", false).contains("白 Q16")
+		and m.turn_status_text(2, "white", "Q16", false).contains("轮到你（黑）落子"))
+	_check("⑨b 她思考中：文案不再说「等她落子」",
+		m.turn_status_text(2, "black", "D16", true).contains("她正在思考下一步"))
 
 ## ⑨ 闲置搭话节奏（人格化）：白天 18 秒首句；深夜 ×1.5；轮到玩家长考时至少 30 秒；脏 roll 不越界。
 func _test_idle_talk_delay() -> void:

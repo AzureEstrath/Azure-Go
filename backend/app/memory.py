@@ -18,6 +18,9 @@
 - **并发**：WS 与 REST 可能同时读写——连接 ``check_same_thread=False``，
   所有库操作走同一把锁；网络调用（embedding）放在锁外，别让慢接口卡住别的请求。
 """
+# 【跨文件】上游：— ｜ 下游：association.py、memory_semantics.py ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import json
 import math
@@ -343,13 +346,15 @@ def _episode_meta(prev_meta, mood, turns):
 class MemoryStore:
     """长期记忆库：一条 sqlite 连接 + 一把锁，所有操作都失败安全。"""
 
-    def __init__(self, db_path: str, embed_fn=None, now_fn=None, embed_model: str = ""):
+    def __init__(self, db_path: str, embed_fn=None, now_fn=None, embed_model: str = "",
+                 assistant_name: str = "Azure"):
         """``embed_fn(text, query=False) -> list[float]`` 与 ``now_fn() -> float`` 都可注入（测试用假实现）。
 
         ``embed_model``（v4.3.1）是向量指纹：写入时连同向量一起落库，召回只认同一模型的向量；
         换模型后旧向量不会被误用（后台回填由 ``MemoryService`` 触发）。
         """
         self._db_path = str(db_path or "")
+        self.assistant_name = str(assistant_name or "Azure")
         self._embed_fn = embed_fn
         self._embed_model = str(embed_model or "")
         self._now_fn = now_fn if callable(now_fn) else time.time
@@ -394,6 +399,7 @@ class MemoryStore:
         conn.commit()
 
     def _now(self) -> float:
+        """当前墙钟秒；``now_fn`` 可注入（测试要固定时间，生产就是 ``time.time``）。"""
         return float(self._now_fn())
 
     def _embed(self, text: str, query: bool = False):
@@ -419,6 +425,7 @@ class MemoryStore:
             return None
 
     def _count(self, table: str) -> int:
+        """表行数（``memories`` / ``vectors`` 等）；``table`` 只由本模块内部常量传入，不接受外部输入。"""
         return int(self._conn.execute("SELECT COUNT(*) FROM %s" % table).fetchone()[0])
 
     def _evict(self):
@@ -708,6 +715,11 @@ class MemoryStore:
         qv = self._embed(q, query=True)     # 网络 / 本地模型调用放锁外；查询可带指令前缀
 
         def rank_of(row, base):
+            """把「语义分 ``base``」换成**最终排序分**，并带上情绪亲和度。
+
+            两步：``blended_rank`` 做「语义 + 二维情绪相似度 × 动态权重」的加性偏置；
+            ``retention_penalty`` 再给低巩固分的旧摘要扣一点（v4.4.0，只降权不删除）。
+            """
             rank, aff = emo_sem.blended_rank(
                 base, mood, row.get("emo_v"), row.get("emo_a"),
                 somatic=row.get("somatic_charge"))
@@ -767,6 +779,7 @@ class MemoryStore:
         if mood is not None and len(hits) > 1:
             # 向量命中与关键词补齐放在一起重排（只在给了 mood 时；旧路径逐字不变）
             def _rank(h):
+                """给已收敛的命中行重算排序键：分数降序、同分取 id 大的（新的在前）。"""
                 r, _a = rank_of(h, h.get("score", 0.0))
                 return (-r, -int(h.get("id", 0)))
             hits.sort(key=_rank)
@@ -1011,23 +1024,30 @@ class MemoryStore:
         m["salience"] = round(score, 4)
         m["promoted"] = bool(promoted)
         m["source"] = str(src or "")
-        self.write("最近聊天摘要（%s）：%s" % (src or "共享", summary),
+        text = str(summary or "")
+        warm = str(m.get("warm", "") or "").strip()
+        if warm:
+            # v6.0.0：高好感时只在**摘要末尾**加一句温暖注脚，不改写任何原始对话。
+            text = text + "\n" + warm
+        self.write("最近聊天摘要（%s）：%s" % (src or "共享", text),
                    kind="episode_promoted" if promoted else "episode",
                    tag="episode:%s" % src, meta=m, mood=mood)
 
     def append_episode_turn(self, source: str, user_text: str, reply_text: str,
-                            mood=None) -> int | None:
+                            mood=None, warm: str = "") -> int | None:
         """把一轮聊天并进当前 episode；满 6 轮 / 超 620 字 / 空档 15 分钟就收束。
 
         收束时按 v4.4.0 的巩固分写一条可召回摘要：情绪峰值高 / 轮数多 → ``episode_promoted``；
         普通闲聊仍是 ``episode``，保留但召回时吃一个很小的保留惩罚。
+        ``warm``（v6.0.0）：高好感时的一句温暖注脚，只在收束摘要末尾追加，**不改写原文**。
         """
         src = str(source or "")[:16]
         u = _clip(" ".join(str(user_text or "").split()), MAX_CHAT_USER_LEN)
         r = _clip(" ".join(str(reply_text or "").split()), MAX_CHAT_REPLY_LEN)
         if u == "" and r == "":
             return None
-        piece = "玩家：%s；Azure：%s" % (u[:90], r[:110])
+        piece = "玩家：%s；%s：%s" % (u[:90], self.assistant_name, r[:110])
+        warm = " ".join(str(warm or "").split())[:80]
         now = self._now()
         closed: list = []
         new_id = None
@@ -1054,6 +1074,8 @@ class MemoryStore:
                         prev_meta = {}
                 if row is None:
                     meta = _episode_meta({}, mood, 1)
+                    if warm:
+                        meta["warm"] = warm
                     cur = self._conn.execute(
                         "INSERT INTO episodes(ts, source, started_ts, ended_ts, turns, summary, mood, meta) "
                         "VALUES(?,?,?,0,1,?,?,?)",
@@ -1064,6 +1086,8 @@ class MemoryStore:
                     turns2 = int(row["turns"]) + 1
                     summary2 = summary + ("\n" if summary else "") + piece
                     meta2 = _episode_meta(prev_meta, mood, turns2)
+                    if warm:
+                        meta2["warm"] = warm
                     self._conn.execute(
                         "UPDATE episodes SET ts = ?, turns = turns + 1, summary = ?, mood = ?, meta = ? "
                         "WHERE id = ?",

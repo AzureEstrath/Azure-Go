@@ -12,6 +12,9 @@
 httpx 客户端由调用方注入（``http_client`` / ``http_async_client``）：langchain-openai 1.x
 的异步路径只认后者，两个都注入才能让测试全程不触网。
 """
+# 【跨文件】上游：— ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import re
 
@@ -31,8 +34,23 @@ _THINK_RE = re.compile(re.escape(_TAG_OPEN) + r".*?" + re.escape(_TAG_CLOSE), re
 # 成对的 begin…end 区间（含两个标记）：区间两侧的正文都留
 _BEGIN_END_RE = re.compile(re.escape(_TAG_BEGIN) + r".*?" + re.escape(_TAG_END), re.S)
 
+# 模型把「函数调用」写进 content 通道时的原文（Qwen / Hermes 风格）：
+#   <tool_call>
+#   <function=MoodDelta>
+#   <parameter=dv>0.10</parameter>
+#   </function>
+#   </tool_call>
+# 本地 llama-server 只有一个槽位时，上一次**强制 tool_choice** 的结构化调用（情绪增量）
+# 可能在下一个普通聊天请求里留下语法约束，整段 XML 就原样进了气泡。台词层必须整段丢掉：
+# 全被丢掉 ⇒ 空串 ⇒ 上层走兜底台词，绝不把 `<tool_call>` 画给玩家。
+_TOOL_CALL_RE = re.compile(r"<tool_call>.*?</tool_call>", re.S | re.I)
+_TOOL_FUNC_RE = re.compile(r"<function\s*=[^>]*>.*?</function>", re.S | re.I)
+# 残缺形态（被截断 / 只有半个标签）：只丢标签本身，保留两侧正文
+_TOOL_TAG_RE = re.compile(r"</?(?:tool_call|function|parameter)(?:\s*=[^>]*)?>", re.I)
+
 # 需要「尾部滞留」的标记：任何一个的前半截都可能被切到下一块，不能当正文发出去
-_THINK_TOKENS = (_TAG_OPEN, _TAG_CLOSE, _TAG_BEGIN, _TAG_END)
+_THINK_TOKENS = (_TAG_OPEN, _TAG_CLOSE, _TAG_BEGIN, _TAG_END,
+                 "<tool_call", "<function=", "<parameter=", "</function>", "</parameter>")
 
 _EMPTY_API_KEY = "EMPTY"        # 空 key 的哨兵：把「缺凭据」从构造期推迟到请求期
 DEFAULT_TIMEOUT_SEC = 120.0     # 与旧 LLMClient 的 timeout_sec 默认值一致
@@ -94,7 +112,11 @@ def _strip_think(text: str) -> str:
         text = text[:i]                     # ② 开始标记之后还没收尾：之后的先不算正文
     elif _TAG_END in text:
         text = text.rsplit(_TAG_END, 1)[1]  # ③ 只剩收尾标记：它之前全是推理（事后判定）
-    return _THINK_RE.sub("", text)          # ④ 成对 <think>…</think>
+    text = _THINK_RE.sub("", text)          # ④ 成对 <think>…</think>
+    # ⑤ 工具调用原文：整段 / 整块丢；残缺标签只丢标签本身
+    text = _TOOL_CALL_RE.sub("", text)
+    text = _TOOL_FUNC_RE.sub("", text)
+    return _TOOL_TAG_RE.sub("", text)
 
 
 def _hold_partial_tag(raw: str) -> str:
@@ -168,6 +190,11 @@ class ThinkStream:
     """
 
     def __init__(self):
+        """空状态：``_raw`` 累积原文（含推理段），``_out`` 是已经发出去的可见正文。
+
+        两者分开存是为了算出「本块新增了多少可见正文」——``feed`` 只发差量，
+        绝不重发已经发过的前缀（否则前端气泡会重复）。
+        """
         self._raw = ""
         self._out = ""
 
@@ -197,6 +224,12 @@ class ThinkStream:
         return delta
 
     def _visible_now(self) -> str:
+        """流式通道「现在能安全显示」的那部分文本。
+
+        做三件事：剥掉已闭合的推理段 → 处理写了一半的标签 → **未闭合的开标签之后一律不发**
+        （否则 ``<thi`` 会先闪出半个标签再被吞回去）。只有 `stream_tokens` 开启时才会被调用，
+        关闭时这条路径完全不执行——所以关流式时的事件序列与没有它时逐字一致。
+        """
         out = _strip_think(_hold_partial_tag(self._raw))
         i = out.find(_TAG_OPEN)             # 未闭合的开标签：它之后的正文一律先不发
         if i >= 0:

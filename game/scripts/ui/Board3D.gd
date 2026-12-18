@@ -1,3 +1,5 @@
+## 【跨文件】上游：—
+## 　　　　　下游：—
 class_name Board3D
 extends Node3D
 ## 真实 3D 棋盘：棋盘面/侧厚/网格/星位/坐标、扁形棋子、射线拾取、右键拖拽旋转视角
@@ -97,13 +99,17 @@ func fly_to(yaw_deg: float, pitch_deg: float, dist: float, duration := 1.0,
 func fly_home(duration := 1.0, done := Callable()) -> void:
 	fly_to(rad_to_deg(_home_yaw), rad_to_deg(_home_pitch), _home_dist, duration, done)
 
+## 运镜是否在飞：计时未结束即为真（`_unhandled_input` 据此整体让路）
 func is_flying() -> bool:
 	return _fly_t >= 0.0
 
+## 取消在飞运镜：清掉计时与完成回调，取景停在当前插值位置
 func _cancel_fly() -> void:
 	_fly_t = -1.0
 	_fly_done = Callable()
 
+## `_process` 每帧推进运镜：按 smoothstep 插值 yaw / pitch / dist，
+## 到点后取精确目标、清计时并回调 `done`
 func _step_fly(delta: float) -> void:
 	if _fly_t < 0.0:
 		return
@@ -193,6 +199,8 @@ var _ownership_img: Image = null          # 复用的 19×19 画布：每手只�
 var _ownership_has_data := false
 var _ownership_values: Array = []
 
+## 节点入场：建材质、扁形棋子网格与圆点贴图，再依次立相机、棋盘、棋子根与幽灵子，
+## 最后把启动取景记为「初始视角」
 func _ready() -> void:
 	_black_mat = StandardMaterial3D.new()
 	_black_mat.albedo_color = Color(0.07, 0.07, 0.08)
@@ -232,12 +240,14 @@ func _make_dot_texture() -> ImageTexture:
 				img.set_pixel(x, y, Color(1, 1, 1, a))
 	return ImageTexture.create_from_image(img)
 
+## 注入字体：记下供定式编号复用，并立即套到悬停提示 `_tip` 上
 func setup_font(f: Font) -> void:
 	_font = f
 	_tip.font = f
 
 # ================= 建造 =================
 
+## 建透视相机（fov 40，近 0.5 / 远 300）挂到本节点，按当前取景摆位并设为当前
 func _build_camera() -> void:
 	cam = Camera3D.new()
 	cam.fov = 40.0
@@ -262,6 +272,8 @@ func snap_panels(left_open: bool, right_open: bool) -> void:
 	_bias_r = 1.0 if right_open else 0.0
 	_update_camera()
 
+## `_process` 每帧逼近面板让位比例：`set_panels` 只改目标，
+## 这里按固定速度平滑到 0 / 1 并刷新相机（棋盘跟着面板一起挪，不瞬移）
 func _step_panel_bias(delta: float) -> void:
 	var tl := 1.0 if _panel_left else 0.0
 	var tr := 1.0 if _panel_right else 0.0
@@ -274,6 +286,8 @@ func _step_panel_bias(delta: float) -> void:
 	_bias_r = lerpf(_bias_r, tr, k)
 	_update_camera()
 
+## 按 yaw / pitch / dist 与两侧让位比例重算相机位姿：横向平移视线，把棋盘推到没被侧栏挡住的一侧；
+## 两侧都开时额外等比拉远。`cam` 还没建好就直接返回
 func _update_camera() -> void:
 	if cam == null:
 		return                                   # 还没建相机（`Board3D.new()` 的门卫 / 视角便捷键的纯逻辑）
@@ -296,9 +310,12 @@ func _update_camera() -> void:
 	# `look_at` 要的是**全局**坐标：棋盘可能被缩放/平移（真实尺度场景），局部 target 不能直接用
 	cam.look_at(cam.get_parent().to_global(target), Vector3.UP)
 
+## 交叉点 (bx, by) → 棋盘本地坐标：格距 CELL、原点居中，`h` 是离棋盘面的高度
 func _world(bx: int, by: int, h := 0.0) -> Vector3:
 	return Vector3((bx - HALF) * CELL, h, (by - HALF) * CELL)
 
+## 造棋盘本体：19×19 顶面在 y=0 的木盘、合成网格线（双面材质）、九个星位，
+## 末尾再挂四边坐标与领地热力图
 func _build_board() -> void:
 	# 棋盘本体：顶面正好在 y = 0
 	var box := BoxMesh.new()
@@ -407,11 +424,13 @@ func set_ownership(values: Array) -> void:
 	if _ownership_plane != null:
 		_ownership_plane.visible = ownership_enabled
 
+## 领地热力图开关：记下开关并立即同步平面可见性（还没有数据时保持隐藏）
 func set_ownership_enabled(on: bool) -> void:
 	ownership_enabled = on
 	if _ownership_plane != null:
 		_ownership_plane.visible = on and _ownership_has_data
 
+## 清掉领地数据并隐藏热力图（换局 / 离开对局时用），画布与纹理留给下一手复用
 func clear_ownership() -> void:
 	_ownership_has_data = false
 	_ownership_values = []
@@ -424,9 +443,11 @@ func visible_stones() -> Array:
 	out.append_array(_optimistic)
 	return out
 
+## 只读副本：最近一次喂进来的归属值（战报 / 截图用，调用方随便改）
 func ownership_values() -> Array:
 	return _ownership_values.duplicate()
 
+## 往 SurfaceTool 里塞一个水平四边形（两个三角形），用来拼 19 路网格线
 func _quad(st: SurfaceTool, x0: float, z0: float, x1: float, z1: float, y: float) -> void:
 	var a := Vector3(x0, y, z0)
 	var b := Vector3(x1, y, z0)
@@ -445,6 +466,7 @@ func _build_labels() -> void:
 		_label(num, Vector3(-HALF * CELL - 0.95, 0.02, (i - HALF) * CELL))
 		_label(num, Vector3(HALF * CELL + 0.95, 0.02, (i - HALF) * CELL))
 
+## 造一个平躺的坐标标签（Label3D）并记进 `_coord_labels`，供 `set_coords_visible` 统一显隐
 func _label(text: String, pos: Vector3) -> void:
 	var l := Label3D.new()
 	l.text = text
@@ -465,6 +487,7 @@ func set_coords_visible(v: bool) -> void:
 		if is_instance_valid(l):
 			l.visible = v
 
+## 建悬停用的半透明幽灵子与文字提示 Label3D，两者默认隐藏、由 `_update_hover` 驱动
 func _build_ghost() -> void:
 	_ghost = MeshInstance3D.new()
 	_ghost.mesh = _sphere
@@ -498,6 +521,8 @@ func add_optimistic(x: int, y: int, color: String) -> void:
 	_optimistic.append({"x": x, "y": y, "c": color})
 	_apply(_displayed)
 
+## 重画全部棋子：先清旧节点与占位表，再用「权威 + 乐观」两份列表建子
+## （乐观子恒带最后一手标记）
 func _apply(authoritative: Array) -> void:
 	for c in _stones_root.get_children():
 		c.queue_free()
@@ -512,6 +537,7 @@ func _apply(authoritative: Array) -> void:
 	for s in _optimistic:
 		_make_stone(int(s["x"]), int(s["y"]), str(s["c"]), true)
 
+## 造一颗扁形棋子并挂到 `_stones_root`；`last` 为真时再叠一个正对玩家的手数圆点
 func _make_stone(x: int, y: int, color: String, last: bool) -> void:
 	var mi := MeshInstance3D.new()
 	mi.mesh = _sphere
@@ -528,6 +554,7 @@ func _make_stone(x: int, y: int, color: String, last: bool) -> void:
 		dot.position = _world(x, y, STONE_H + 0.05)
 		_stones_root.add_child(dot)
 
+## 某交叉点是否已有子（权威 + 乐观都算），落子与悬停提示共用
 func is_occupied(x: int, y: int) -> bool:
 	return _occupied.has(Vector2i(x, y))
 
@@ -623,6 +650,7 @@ func highlight_points(points: Array, kind := "formed") -> void:
 			_joseki_marks.append(lb)
 	_joseki_t = 0.0
 
+## 收掉定式高亮：释放整棵标记节点树，清空列表与淡出计时
 func _clear_joseki() -> void:
 	if _joseki_root != null and is_instance_valid(_joseki_root):
 		_joseki_root.queue_free()
@@ -695,6 +723,7 @@ func set_estimate(cells) -> void:
 	if nw > 0:
 		_estimate_root.add_child(_mark_mesh(white.commit(), EST_WHITE))
 
+## 往 SurfaceTool 里塞一个水平小方块（点目标记）：中心 `p`、半边长 `half`
 func _mark_quad(st: SurfaceTool, p: Vector3, half: float) -> void:
 	st.add_vertex(Vector3(p.x - half, p.y, p.z - half))
 	st.add_vertex(Vector3(p.x + half, p.y, p.z + half))
@@ -703,6 +732,7 @@ func _mark_quad(st: SurfaceTool, p: Vector3, half: float) -> void:
 	st.add_vertex(Vector3(p.x - half, p.y, p.z + half))
 	st.add_vertex(Vector3(p.x + half, p.y, p.z + half))
 
+## 用已提交的网格造一个无光照、双面渲染的 MeshInstance3D，颜色由 `col` 指定
 func _mark_mesh(mesh: ArrayMesh, col: Color) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
@@ -721,6 +751,7 @@ func clear_estimate() -> void:
 
 # ================= 化身视线目标 =================
 
+## 每帧驱动：面板让位与运镜平滑、旋转 / 落子注视计时、定式高亮淡入淡出、摸头手势判定
 func _process(delta: float) -> void:
 	_step_panel_bias(delta)                      # 面板让位平滑（棋盘不横跳）
 	_step_fly(delta)                             # 主界面 ⇄ 对局的运镜（v3.11.3）
@@ -794,7 +825,7 @@ func gaze_target() -> Vector3:
 		var mp := get_viewport().get_mouse_position()
 		if cam != null:
 			return cam.project_position(mp, 8.0)   # 摸头中：头/颈/目光跟着鼠标轻轻走
-	if _rotating or _rotate_hold > 0.0:
+	if _rotating or _rotate_hold > 0.0 or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
 		return _player_eye()
 	if _look_until > 0.0:
 		return _look_point
@@ -816,14 +847,13 @@ func stone_world(x: int, y: int) -> Vector3:
 func player_eye() -> Vector3:
 	return _player_eye()
 
-## 玩家视角的大致位置（朝向相机、略低于观察点，视线更自然）
+## 玩家眼睛的位置：直接取相机，再略抬一点（v5.0.2：原来的 -2.5 会把注视点压到
+## 棋盘高度，右键旋转时角色看起来一直低头）。缩放按棋盘世界尺度换算。
 func _player_eye() -> Vector3:
 	if cam == null:
 		return Vector3(0, 0, 14)
-	# 2.5 是**棋盘单位**：棋盘若被整体缩放（真实尺度场景），要按缩放换算；
-	# 否则相机在 2 m 高时减去 2.5 会落到地下，Azure 只能低头、抬不起视线对视。
 	var s := global_transform.basis.get_scale().y
-	return cam.global_position - Vector3(0, 2.5 * s, 0)
+	return cam.global_position + Vector3(0, 0.4 * s, 0)
 
 ## 鼠标射线与棋盘平面的交点（限制在棋盘附近）；不可用时返回 Vector3.INF
 func _mouse_board_point(mp: Vector2) -> Vector3:
@@ -882,6 +912,8 @@ func set_readonly(v: bool) -> void:
 	if v:
 		_pat_active = false
 
+## 全局输入：封面 / 运镜期间整体让路；左键摸头或落子、右键拖拽旋转、滚轮缩放、
+## 裸键 Home / C 回初始取景与四角轮转。视角一动就锁 1 秒「看玩家」
 func _unhandled_input(event: InputEvent) -> void:
 	if input_blocked or is_flying():
 		return                                   # 封面 / 运镜期间输入整体让路（落子 / 摸头 / 旋转 / 缩放 / Home·C）
@@ -966,6 +998,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		_rotate_hold = GAZE_LOCK_AFTER_ROTATE          # 视角动了：跟手动旋转一样先看玩家 1 秒
 		get_viewport().set_input_as_handled()
 
+## 鼠标移动时刷新悬停态：算出交叉点，再按「头部热区 / 已有棋子 / 能否落子」决定
+## 幽灵子与文字提示的显隐和位置
 func _update_hover(mouse_pos: Vector2) -> void:
 	_hover = pick(mouse_pos)
 	var on_board := _hover.x >= 0 and not _in_head_zone(mouse_pos)   # 头部附近左键是摸头，不提示落子

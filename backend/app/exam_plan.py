@@ -9,6 +9,9 @@
 范围：能从备注里读到「范围：…」就按范围切分重点；读不到就按整体复习的通用阶段排，
 并返回 ``asked_scope=True`` 让调用方问一次——用户不答就算了，不反复追问。
 """
+# 【跨文件】上游：main.py ｜ 下游：auto_plan.py、schedule_learning.py ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import datetime
 import math
@@ -85,13 +88,16 @@ def scope_parts(scope):
     return parts[:8] if len(parts) >= 2 else []
 
 
-def _fmt(start_ts, duration_min):
+def _fmt(start_ts, duration_min, assistant_name="Azure"):
+    """规划条目的时刻文案：``YYYY-MM-DD HH:MM-HH:MM（<助手> 规划）``。"""
     a = datetime.datetime.fromtimestamp(start_ts)
     b = datetime.datetime.fromtimestamp(start_ts + duration_min * 60)
-    return "%s %s-%s（Azure 规划）" % (a.date().isoformat(), a.strftime("%H:%M"), b.strftime("%H:%M"))
+    return "%s %s-%s（%s 规划）" % (a.date().isoformat(), a.strftime("%H:%M"), b.strftime("%H:%M"),
+                                   assistant_name)
 
 
 def _ceil_5(ts):
+    """按本地挂钟把时间向上取整到 5 分钟；时间戳非法时原样返回 ``float(ts)``。"""
     try:
         a = datetime.datetime.fromtimestamp(float(ts))
         sec = (a.second + a.minute * 60)
@@ -102,6 +108,7 @@ def _ceil_5(ts):
 
 
 def _day_key(ts):
+    """时间戳 → 本地日期 ``YYYY-MM-DD``；非法时间戳返回空串。"""
     try:
         return datetime.datetime.fromtimestamp(float(ts)).date().isoformat()
     except (OverflowError, OSError, ValueError):
@@ -211,6 +218,13 @@ def _pick_slots(free, items, assoc, count, duration_min):
 
 
 def _focus_list(scope, count):
+    """给 ``count`` 次复习生成各次重点文案。
+
+    **输入**：``scope`` 为从备注读到的考试范围原文（可空），``count`` 为复习次数。
+    **输出**：``scope_parts`` 能拆出重点时按顺序轮转「重点：…」；拆不出就按通用四阶段
+    （通读 → 做题 → 回看错题 → 模拟）依次取，次数超出时重复最后一项。
+    **硬约束**：纯模板、不调模型；只产出文案，不决定时间与次数。
+    """
     parts = scope_parts(scope)
     if parts:
         out = []
@@ -225,7 +239,7 @@ def _focus_list(scope, count):
 def build_plan(exam, items, now=None, weeks=3, max_sessions=6,
                duration_min=50, work_start=auto_plan.DEFAULT_WORK_START,
                work_end=auto_plan.DEFAULT_WORK_END, buffer_min=0,
-               transition_min=0, assoc=None):
+               transition_min=0, assoc=None, assistant_name="Azure"):
     """生成一场考试的复习计划；返回可直接写库的条目列表（可能为空）。"""
     if not isinstance(exam, dict) or not is_exam(exam):
         return []
@@ -262,9 +276,9 @@ def build_plan(exam, items, now=None, weeks=3, max_sessions=6,
     title0 = str(exam.get("title") or "考试").strip()[:60]
     out = []
     for i, (day, start, dur) in enumerate(chosen):
-        when_text = _fmt(start, dur)
+        when_text = _fmt(start, dur, assistant_name)
         date_text = _day_key(start)
-        notes = "Azure 规划 · 第%d/%d次；%s" % (i + 1, len(chosen), focuses[i])
+        notes = "%s 规划 · 第%d/%d次；%s" % (assistant_name, i + 1, len(chosen), focuses[i])
         if scope:
             notes += "；范围：" + scope
         else:
@@ -337,7 +351,8 @@ def ensure(store, items, cfg, now=None):
                          or auto_plan.DEFAULT_WORK_END),
             buffer_min=int(getattr(cfg, "schedule_buffer_min", 45) or 0),
             transition_min=int(getattr(cfg, "schedule_transition_min", 10) or 0),
-            assoc=assoc)
+            assoc=assoc,
+            assistant_name=str(getattr(cfg, "assistant_name", "Azure") or "Azure"))
         if not plan:
             continue
         try:

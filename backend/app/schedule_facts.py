@@ -11,6 +11,9 @@
 
 中文时间说法宁可少认：认不出时退回原来的「未来 48 小时」，不把「下次」「有时候」当日期。
 """
+# 【跨文件】上游：— ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import datetime
 import math
@@ -56,6 +59,7 @@ def _class_like(item) -> bool:
 
 
 def _as_ts(v):
+    """正的、有限的浮点墙钟秒；脏值 / 非正 / 非有限返回 ``None``（未来与否由调用方再判）。"""
     try:
         f = float(v)
     except (TypeError, ValueError, OverflowError):
@@ -79,6 +83,7 @@ def _cn_number(s) -> int | None:
 
 
 def _day_label(d: datetime.date, today: datetime.date) -> str:
+    """日期 → 人话标签：今天 / 明天 / 后天，其余「周X」（按 ``DAYS_CN`` 顺序）。"""
     delta = (d - today).days
     if delta == 0:
         return "今天"
@@ -90,6 +95,7 @@ def _day_label(d: datetime.date, today: datetime.date) -> str:
 
 
 def _at(day: datetime.date, hour: int, minute: int = 0) -> float:
+    """本地日期 + 时:分 → 墙钟秒（``datetime.combine`` 后取 ``timestamp``）。"""
     return datetime.datetime.combine(day, datetime.time(hour, minute)).timestamp()
 
 
@@ -277,6 +283,7 @@ def fact_line(items) -> str:
 
 
 def _bucket(text) -> str:
+    """文本里的时段词 → ``morning`` / ``noon`` / ``afternoon`` / ``evening``；都没有返回空串。"""
     if _EARLY_RE.search(text):
         return "morning"
     if _NOON_RE.search(text):
@@ -289,6 +296,7 @@ def _bucket(text) -> str:
 
 
 def _clock_hour(item) -> int:
+    """条目的时钟小时（0~23）：优先解析 ``start_time`` 的 ``HH:MM``，解析不了退回开始时间戳的小时。"""
     d = datetime.datetime.fromtimestamp(float(item["start_ts"]))
     clock = str(item.get("start_time", "") or "").strip()
     m = re.match(r"(\d{1,2})[:：](\d{1,2})", clock)

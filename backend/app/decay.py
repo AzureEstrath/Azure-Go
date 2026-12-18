@@ -21,6 +21,9 @@
 设计 §6.4 模板的**原词**（「左上 / 左下 / 右上 / 右下」，**不带「角」字**）——它不是「真角区」的
 判定，而是「象限 + 方位」：``(8, 8)`` 也在上左，故返回「左上」。
 """
+# 【跨文件】上游：agent_graph.py、prompts.py ｜ 下游：coords.py ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 from . import coords
 

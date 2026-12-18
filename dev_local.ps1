@@ -1,4 +1,4 @@
-﻿# Azure-Go 本地一键测试（开发用）
+﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿# Azure-Go 本地一键测试（开发用）
 #
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File dev_local.ps1
@@ -11,8 +11,14 @@
 #       强制轻量引擎（覆盖 config 里已经记住的 CosyVoice 选择）
 #   powershell ... -File dev_local.ps1 -QualityTts -NoWaitTts
 #       起 CosyVoice 但不等它加载完，先继续启动后端（首句可能先用系统语音，起好后自动接上）
+#   powershell ... -File dev_local.ps1 -WaitTts
+#       完整启动时等语音服务就绪（默认不等：语音后台加载，后端与游戏先起来）
 #   powershell ... -File dev_local.ps1 -TtsOnly [-QualityTts] [-NoWaitTts]
 #       只起本地语音（游戏在主界面 / 设置面板期间预热用）：不写 config、不启动其他服务
+#   powershell ... -File dev_local.ps1 -Assistant bordeaux
+#       直接以 Bordeaux 起服务与游戏（跳过游戏内的助手选择页）
+#   powershell ... -File dev_local.ps1 -Assistant bordeaux -SwitchOnly
+#       快速切换：确保 Bordeaux 后端在 8001 就绪（另一位在 8000 常驻；不杀旧后端）
 #   powershell ... -File dev_local.ps1 -Tests
 #       打开一个控制台跑 run_test_env.bat tests（后端 + KataGo + 前端 headless）
 #   powershell ... -File dev_local.ps1 -Stop
@@ -29,11 +35,28 @@ $Stop       = $args -contains "-Stop"
 $QualityTts = $args -contains "-QualityTts"
 $FastTts    = $args -contains "-FastTts"
 $NoWaitTts  = $args -contains "-NoWaitTts"
+$WaitTts    = $args -contains "-WaitTts"
 $TtsOnly    = $args -contains "-TtsOnly"
+$SwitchOnly = $args -contains "-SwitchOnly"
+
+# 双助手（v4.8.0）：-Assistant azure|bordeaux。后端进程一次只服务一位助手，
+# 这里把它写进环境变量；如果 8000 端口上的后端是另一位助手，下面会重启它。
+$Assistant = "azure"
+$AssistantExplicit = $false
+for ($i = 0; $i -lt $args.Count; $i++) {
+    if ($args[$i] -eq "-Assistant" -and ($i + 1) -lt $args.Count) {
+        $Assistant = [string]$args[$i + 1]
+        $AssistantExplicit = $true
+    }
+}
+if ($Assistant -notin @("azure", "bordeaux", "snowink")) { $Assistant = "azure" }
+$env:COMPASSISTANT_ASSISTANT = $Assistant
+$env:AZURE_ASSISTANT = $Assistant
 
 # 由游戏自己拉起时（环境里已有 AZURE_SERVICES_MANAGED=1）强制不启动游戏：
 # 即使 -NoGame 因为任何参数转发问题丢失，也绝不再递归开出第二个游戏窗口。
 if ($env:AZURE_SERVICES_MANAGED -eq "1") { $NoGame = $true }
+if ($SwitchOnly) { $NoGame = $true }
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
@@ -41,31 +64,47 @@ $ProgressPreference = "SilentlyContinue"
 $Root = $PSScriptRoot
 
 # —— 本机模型 / 引擎路径（换机器时改这里，或用同名环境变量覆盖）——
-$KataGoExe   = if ($env:KATAGO_EXE)   { $env:KATAGO_EXE }   else { "D:\KataGo\bin\katago\katago.exe" }
-$KataGoModel = if ($env:KATAGO_MODEL) { $env:KATAGO_MODEL } else { "D:\KataGo\models\model-b18c384nbt.bin.gz" }
-$KataGoCfg   = if ($env:KATAGO_CONFIG){ $env:KATAGO_CONFIG }else { "D:\KataGo\bin\katago\analysis_example.cfg" }
+# v4.8.0：资源根目录不再写死品牌名。默认取仓库的上一级（当前 = D:\KataGo），
+# 这样把整个工作区改名为 CompassistantGo 后无需改脚本；也可用 AZURE_ASSET_ROOT 指定。
+$AssetRoot   = if ($env:AZURE_ASSET_ROOT) { $env:AZURE_ASSET_ROOT } else { Split-Path $Root -Parent }
+$LegacyRoot  = "D:\KataGo"
+function Asset-Path([string]$rel) {
+    $p = Join-Path $AssetRoot $rel
+    if (Test-Path $p) { return $p }
+    $q = Join-Path $LegacyRoot $rel
+    if (Test-Path $q) { return $q }
+    return $p
+}
+$KataGoExe   = if ($env:KATAGO_EXE)   { $env:KATAGO_EXE }   else { Asset-Path "bin\katago\katago.exe" }
+$KataGoModel = if ($env:KATAGO_MODEL) { $env:KATAGO_MODEL } else { Asset-Path "models\model-b18c384nbt.bin.gz" }
+$KataGoCfg   = if ($env:KATAGO_CONFIG){ $env:KATAGO_CONFIG }else { Asset-Path "bin\katago\analysis_example.cfg" }
 $GodotExe    = if ($env:GODOT_EXE)    { $env:GODOT_EXE }    else { "d:\Godot\Godot_v4.6.3-stable_win64.exe" }
 $LlmStarter  = Join-Path $Root "tools\start_llm_server.py"   # 自用版内置，不再依赖 AzureGo-legacy 目录
-$TtsDir      = "D:\KataGo\cosyvoice"
+$TtsDir      = Asset-Path "cosyvoice"
 $TtsPort     = 9880
 $LlmPort     = 8080
 $KataPort    = 8100
-$BackendPort = 8000
+# 多后端热切换（v5.0.9）：Azure / Bordeaux / Snowink 各占一个端口，同时常驻；切换只换前端端口，不再杀进程。
+$BackendPorts = @{ "azure" = 8000; "bordeaux" = 8001; "snowink" = 8002 }
+$AssistantOrder = @("azure", "bordeaux", "snowink")
+$BackendPort = [int]$BackendPorts[$Assistant]
+$OtherAssistants = @($AssistantOrder | Where-Object { $_ -ne $Assistant })
 
 $LogDir = Join-Path $Root "backend\logs"
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 $PidFile = Join-Path $LogDir "dev_local_pids.json"
+$started = @()
 
-# 本地语音目录：环境变量 > D:\KataGo\cosyvoice > 仓库内 cosyvoice > 仓库 server。
+# 本地语音目录：环境变量 > 资源根 cosyvoice > 仓库内 cosyvoice > 仓库 server。
 # 判定标准与经典版一致：必须同时有 .venv\Scripts\python.exe 与 azure_tts_server.py，
 # 只有源码、没有运行环境的目录不能算「可用」。
 $TtsCandidates = @()
 if ($env:AZURE_TTS_DIR) { $TtsCandidates += $env:AZURE_TTS_DIR }
 $TtsCandidates += @(
-    "D:\KataGo\cosyvoice",
+    $TtsDir,
     (Join-Path $Root "cosyvoice"),
     (Join-Path $Root "server"),
-    (Join-Path (Split-Path $Root -Parent) "cosyvoice")
+    (Join-Path $AssetRoot "cosyvoice")
 )
 foreach ($d in $TtsCandidates) {
     if ($d -and (Test-Path (Join-Path $d ".venv\Scripts\python.exe")) -and
@@ -81,7 +120,7 @@ function Say([string]$s) { Write-Host $s }
 # 否则每次启动都先起轻量引擎、再由游戏问一次「要不要切 CosyVoice」，白等一次完整的模型加载。
 # 想用轻量引擎：-FastTts（本次会写回 tts_local_voice=xiaoya；下次仍按 config 起）。
 $cfgPath = Join-Path $Root "game\config.json"
-if (-not $QualityTts -and -not $FastTts -and (Test-Path $cfgPath)) {
+if (-not $QualityTts -and -not $FastTts -and -not $SwitchOnly -and -not $Stop -and -not $Tests -and (Test-Path $cfgPath)) {
     try {
         $cfgText = [IO.File]::ReadAllText($cfgPath, [Text.Encoding]::UTF8)
         if ($cfgText -match '"tts_mode"\s*:\s*"local"' -and
@@ -105,10 +144,134 @@ function Wait-Url([string]$url, [string]$pattern, [int]$seconds, [string]$label)
     $deadline = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $deadline) {
         if (Test-Url $url $pattern 3) { Say ("      " + $label + " 就绪"); return $true }
-        Start-Sleep -Seconds 2
+        Start-Sleep -Milliseconds 500        # 0.5 秒轮询：后端重启通常几秒，别每 2 秒才看一眼
     }
     Say ("      [超时] " + $label + " 未就绪：" + $url)
     return $false
+}
+
+# 停掉 8000 上的后端并**等到端口真正释放**再返回。Windows 杀进程后端口不一定立刻消失，
+# 固定 Start-Sleep 2 秒会让新后端撞上 10048（地址已占用）——这是「服务起不来 / 很慢」的常见原因。
+function Stop-BackendProcess([int]$port = 8000, [int]$seconds = 15) {
+    $bc = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($bc) {
+        try { Stop-Process -Id $bc.OwningProcess -Force } catch { }
+    }
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $deadline) {
+        $still = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if (-not $still) { return $true }
+        Start-Sleep -Milliseconds 300
+    }
+    Say ("[后端] 端口 " + $port + " 仍被占用，无法安全重启")
+    return $false
+}
+
+# 后端「启动中」锁：进程已拉起但 health 还没监听时，避免第二次调用又拉起一个撞端口。
+function Get-BackendStartingPid([string]$asst) {
+    $lock = Join-Path $LogDir ("backend_" + $asst + ".lock")
+    if (-not (Test-Path $lock)) { return 0 }
+    # 注意：$PID 是 PowerShell 只读自动变量，这里用 $lockPid 避免冲突。
+    $lockPid = 0
+    try { $lockPid = [int]((Get-Content $lock -Raw).Trim()) } catch { $lockPid = 0 }
+    if ($lockPid -gt 0) {
+        $p = Get-Process -Id $lockPid -ErrorAction SilentlyContinue
+        if ($p) { return $lockPid }
+    }
+    Remove-Item $lock -Force -ErrorAction SilentlyContinue
+    return 0
+}
+
+function Set-BackendStarting([string]$asst, [int]$procId) {
+    $lock = Join-Path $LogDir ("backend_" + $asst + ".lock")
+    try { [IO.File]::WriteAllText($lock, [string]$procId, (New-Object Text.UTF8Encoding($false))) } catch { }
+}
+
+function Clear-BackendStarting([string]$asst) {
+    Remove-Item (Join-Path $LogDir ("backend_" + $asst + ".lock")) -Force -ErrorAction SilentlyContinue
+}
+
+# 端口上是否已经是目标助手。注意：模型加载期端口可能还没监听，这里只判断「已响应」的情况。
+function Test-Backend([int]$port, [string]$asst) {
+    if (-not (Test-Url "http://127.0.0.1:$port/api/health")) { return $false }
+    try {
+        $h = Invoke-RestMethod -UseBasicParsing -TimeoutSec 3 -Uri "http://127.0.0.1:$port/api/health"
+        $who = [string]$h.assistant
+        if ($who -eq "") { $who = "azure" }
+        return ($who -eq $asst)
+    } catch { return $false }
+}
+
+# 确保某位助手的后端在它自己的端口上运行：
+#   · 已在运行且身份正确 ⇒ 立即返回，不重启；
+#   · 端口被别的助手 / 非本项目进程占着 ⇒ 释放后重启；
+#   · 端口在本项目后端加载中（health 还没响应）⇒ 不重复拉起，按需等待；
+#   · 端口空闲 ⇒ 以 COMPASSISTANT_PORT 拉起，日志按助手分开。
+function Start-Backend([string]$asst, [bool]$wait = $false) {
+    $port = [int]$BackendPorts[$asst]
+    if (Test-Backend $port $asst) {
+        Clear-BackendStarting $asst
+        Say ("[后端] " + $asst + " 已就绪：http://127.0.0.1:" + $port)
+        return $true
+    }
+    $startingPid = Get-BackendStartingPid $asst
+    if ($startingPid -gt 0) {
+        Say ("[后端] " + $asst + " 正在加载（PID " + $startingPid + "），不重复拉起…")
+        if (-not $wait) { return $true }
+        $wantPattern = '"assistant"\s*:\s*"' + $asst + '"'
+        $ok = Wait-Url "http://127.0.0.1:$port/api/health" $wantPattern 240 ("后端（" + $asst + "）")
+        if ($ok) { Clear-BackendStarting $asst }
+        return $ok
+    }
+    $bc = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($bc) {
+        if (Test-Url "http://127.0.0.1:$port/api/health") {
+            # 有响应但不是目标助手：旧单后端 / 端口配错，释放后重启
+            Clear-BackendStarting $asst
+            if (-not (Stop-BackendProcess $port)) { return $false }
+        } else {
+            # 无响应：先确认监听者确实是我们的后端（模型加载中），别误杀别的程序
+            $proc = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $bc.OwningProcess) -ErrorAction SilentlyContinue
+            $cmd = if ($proc) { [string]$proc.CommandLine } else { "" }
+            if ($cmd -notmatch "app\.main") {
+                Say ("[后端] 端口 " + $port + " 被其他程序占用，无法为 " + $asst + " 启动后端")
+                return $false
+            }
+            Say ("[后端] " + $asst + " 正在加载（端口 " + $port + "），不重复拉起…")
+            if (-not $wait) { return $true }
+            $wantPattern = '"assistant"\s*:\s*"' + $asst + '"'
+            $ok = Wait-Url "http://127.0.0.1:$port/api/health" $wantPattern 240 ("后端（" + $asst + "）")
+            if ($ok) { Clear-BackendStarting $asst }
+            return $ok
+        }
+    }
+    $oldAsst = $env:COMPASSISTANT_ASSISTANT
+    $oldPort = $env:COMPASSISTANT_PORT
+    $env:COMPASSISTANT_ASSISTANT = $asst
+    $env:COMPASSISTANT_PORT = "$port"
+    $env:AZURE_CONFIG = Join-Path $Root "game\config.json"
+    $suffix = if ($asst -eq "azure") { "" } else { "_" + $asst }
+    # -u：后端 stdout 被重定向到文件时默认是块缓冲，日志会一直空着（出问题没法查）。
+    $p = Start-Hidden "python" @("-u", "-m", "app.main") (Join-Path $Root "backend") `
+        (Join-Path $LogDir ("backend" + $suffix + ".out.log")) `
+        (Join-Path $LogDir ("backend" + $suffix + ".err.log"))
+    $env:COMPASSISTANT_ASSISTANT = $oldAsst
+    $env:COMPASSISTANT_PORT = $oldPort
+    if ($p -and $p.Id) {
+        $script:started += $p.Id
+        Set-BackendStarting $asst $p.Id
+    }
+    if (-not $wait) {
+        Say ("[后端] " + $asst + " 后台启动（端口 " + $port + "）")
+        return $true
+    }
+    $wantPattern = '"assistant"\s*:\s*"' + $asst + '"'
+    $ok = Wait-Url "http://127.0.0.1:$port/api/health" $wantPattern 240 ("后端（" + $asst + "）")
+    if ($ok) { Clear-BackendStarting $asst }
+    return $ok
 }
 
 function Start-Hidden([string]$exe, [string[]]$argv, [string]$wd, [string]$outLog, [string]$errLog) {
@@ -125,6 +288,35 @@ function Warm-Tts([string]$voice) {
     Start-Process -FilePath "curl.exe" -WindowStyle Hidden `
         -ArgumentList @("-sS", "-X", "POST", "http://127.0.0.1:$TtsPort/v1/audio/speech",
                         "-H", "Content-Type: application/json", "--data-binary", "@$f", "-o", "NUL") | Out-Null
+}
+
+# —— 快速切换后端助手（v5.0.2，v5.0.9 起三位）——
+# Azure 常驻 8000、Bordeaux 常驻 8001、Snowink 常驻 8002。切换只确认目标端口上的后端已就绪，
+# **不再杀旧后端**；其余后端若不在，则在后台拉起预热，下一次切换直接命中。
+if ($SwitchOnly) {
+    Say ("[Switch] 目标助手：" + $Assistant + "（端口 " + $BackendPort + "）")
+    if (-not (Start-Backend $Assistant $true)) {
+        Say ("[Switch] 目标后端未就绪，查看：" + $LogDir + "\backend_" + $Assistant + ".err.log")
+        exit 1
+    }
+    # 其余后端后台预热：不阻塞这次启动，下一次切换就不必再等冷启动。
+    foreach ($asst in $OtherAssistants) {
+        Start-Backend $asst $false | Out-Null
+    }
+    try {
+        $known = @()
+        if (Test-Path $PidFile) {
+            $raw = Get-Content $PidFile -Raw -ErrorAction SilentlyContinue
+            if ($raw) { $known = @($raw | ConvertFrom-Json) }
+        }
+        foreach ($id in $started) {
+            if ($id -and ($known -notcontains [int]$id)) { $known += [int]$id }
+        }
+        $known | ConvertTo-Json -Compress | Out-File -Encoding utf8 $PidFile
+    } catch { }
+    $h = Invoke-RestMethod -UseBasicParsing -TimeoutSec 3 -Uri "http://127.0.0.1:$BackendPort/api/health"
+    Say ("[Switch] 后端已就绪：" + [string]$h.assistant_name)
+    exit 0
 }
 
 # —— 本地语音服务：参考经典版 v2.0.1 的拉起 / 接入逻辑 ——
@@ -222,6 +414,9 @@ if ($Stop) {
         } catch { }
         Remove-Item $PidFile -Force -ErrorAction SilentlyContinue
     }
+    Remove-Item (Join-Path $LogDir "backend_azure.lock") -Force -ErrorAction SilentlyContinue
+    Remove-Item (Join-Path $LogDir "backend_bordeaux.lock") -Force -ErrorAction SilentlyContinue
+    Remove-Item (Join-Path $LogDir "backend_snowink.lock") -Force -ErrorAction SilentlyContinue
     # 本地语音服务由 VBS 拉起，不在 $started 里；按端口 / 命令行收掉，避免留下孤儿进程。
     $ttsConn = Get-NetTCPConnection -LocalPort $TtsPort -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($ttsConn) {
@@ -257,13 +452,15 @@ if (-not (Test-Path $KataGoExe))   { Say "[错误] 找不到 KataGo 引擎：$Ka
 if (-not (Test-Path $KataGoModel)) { Say "[错误] 找不到 KataGo 权重：$KataGoModel"; exit 1 }
 if (-not (Test-Path $KataGoCfg))   { Say "[错误] 找不到 analysis 配置：$KataGoCfg"; exit 1 }
 
-$started = @()
-
 Say "============================================================"
 Say " Azure-Go 本地一键测试"
 Say "============================================================"
 
 # [1/4] 本地 LLM（llama-server，端口 8080）
+# 只在这里起一步、不阻塞开局：启动器自带锁 + 健康检查，重复调用是幂等的。
+# v5.0.4 删掉了 `tools/llm_watchdog.py`（与后端职责重复、dev_local 退出后会留孤儿进程）；
+# 现在 llama-server 掉线由下一次启动（游戏 / 本脚本）重新拉起，`/api/health` 的 `llm_ok` 供诊断。
+# v5.0.5：槽位保持 1（`-np 2` 在 ROCm + MoE 上实测更慢，详见 tools/start_llm_server.py）。
 if (Test-Url "http://127.0.0.1:$LlmPort/v1/models") {
     Say "[1/4] 本地 LLM 已在运行：http://127.0.0.1:$LlmPort/v1"
 } elseif (Test-Path $LlmStarter) {
@@ -313,16 +510,19 @@ if (-not $TtsReady) {
             Say "      （本地语音环境不完整，跳过；游戏仍可用系统语音）"
         }
     }
-    if ($ttsCanWait -and -not $NoWaitTts) {
+    # v5.0.2：完整启动默认**不等**语音（CosyVoice 模型加载 15~30 秒会把后端/游戏一起拖住）。
+    # 需要「先等语音就绪再启动」时显式加 -WaitTts；-TtsOnly 预热仍按旧规则等（除非 -NoWaitTts）。
+    $waitTtsNow = ($TtsOnly -or $WaitTts) -and (-not $NoWaitTts)
+    if ($ttsCanWait -and $waitTtsNow) {
         # 经典版等 160 次 × 1.5 秒 ≈ 240 秒；质量引擎给到 300 秒。
         $ttsWait = 240
         if ($QualityTts) { $ttsWait = 300 }
         $TtsReady = Wait-Url "http://127.0.0.1:$TtsPort/health" "" $ttsWait "本地语音服务"
-    } elseif ($NoWaitTts) {
-        Say "      （-NoWaitTts：先继续启动后端，语音起好后自动接上）"
+    } elseif ($ttsCanWait) {
+        Say "      （先启动后端与游戏，语音后台加载；需要等语音就绪时加 -WaitTts）"
     }
     if (-not $TtsReady) {
-        Say "      （本地语音未就绪：保持原朗读方式，不把配置伪装成已切到本地）"
+        Say "      （本地语音加载中：后端先按原配置启动，起好后自动接上）"
     }
 }
 
@@ -337,14 +537,14 @@ if ($TtsOnly) {
 }
 
 # 正常只在语音服务真就绪时写配置，避免「脚本说切了本地、后端却连不上」的假成功。
-# 例外：-QualityTts -NoWaitTts（用户选择不等）先把 tts_mode=local、voice=azure 写进去，
-# 让后端立刻以质量音色启动；CosyVoice 没加载完时首句先回落系统，起好后自动用上。
+# 例外：质量引擎已拉起但本次不等它（默认 / -NoWaitTts）时，先把 tts_mode=local、voice=azure
+# 写进去，让后端立刻以质量音色启动；CosyVoice 没加载完时首句先回落系统，起好后自动用上。
 $ttsConfigChanged = $false
 $oldMode = ""
 if (Test-Path $cfgPath) {
     $cfgText = [IO.File]::ReadAllText($cfgPath, [Text.Encoding]::UTF8)
     if ($cfgText -match '"tts_mode"\s*:\s*"([^"]*)"') { $oldMode = $Matches[1] }
-    $writeTts = $TtsReady -or ($QualityTts -and $NoWaitTts)
+    $writeTts = $TtsReady -or ($QualityTts -and $ttsCanWait -and (-not $waitTtsNow))
     if ($writeTts) {
         $localUrl = "http://127.0.0.1:$TtsPort/v1"
         $oldUrl = ""
@@ -386,34 +586,31 @@ if (Test-Url "http://127.0.0.1:$KataPort/health" "ready") {
     $p = Start-Hidden "python" $argv $Root `
         (Join-Path $LogDir "katago_service.out.log") (Join-Path $LogDir "katago_service.err.log")
     $started += $p.Id
-    if (-not (Wait-Url "http://127.0.0.1:$KataPort/health" "ready" 240 "KataGo 服务")) {
-        Say "      （继续尝试启动后端；后端会等待它就绪）"
-    }
+    # 不再阻塞等 OpenCL 预热：后端启动后会等 KataGo 就绪；选择页 / 桌宠先出现。
+    Say "      （KataGo 后台预热；后端启动后会等它就绪）"
 }
 
-# [4/4] 后端（8000）
-# 后端只在启动时读 config.json；本地语音配置变了就必须重启后端，否则 tts_mode 还是旧的。
-$backendRunning = Test-Url "http://127.0.0.1:$BackendPort/api/health"
-if ($backendRunning -and $ttsConfigChanged) {
-    Say "[4/4] 本地语音配置已变化：重启后端以生效…"
-    $bc = Get-NetTCPConnection -LocalPort $BackendPort -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($bc) { try { Stop-Process -Id $bc.OwningProcess -Force } catch { } }
-    Start-Sleep -Seconds 2
-    $backendRunning = $false
-}
-if ($backendRunning) {
-    Say "[4/4] 后端已在运行：http://127.0.0.1:$BackendPort"
-} else {
-    Say "[4/4] 启动后端（127.0.0.1:8000）…"
-    $env:AZURE_CONFIG = Join-Path $Root "game\config.json"
-    $p = Start-Hidden "python" @("-m", "app.main") (Join-Path $Root "backend") `
-        (Join-Path $LogDir "backend.out.log") (Join-Path $LogDir "backend.err.log")
-    $started += $p.Id
-    if (-not (Wait-Url "http://127.0.0.1:$BackendPort/api/health" "" 240 "后端")) {
-        Say "[失败] 后端未启动，查看：$LogDir\backend.err.log"
-        $started | ConvertTo-Json -Compress | Out-File -Encoding utf8 $PidFile
-        exit 1
+# [4/4] 多后端（Azure 8000 / Bordeaux 8001 / Snowink 8002）：三位同时常驻，切换只换前端端口。
+# 后端只在启动时读 config.json；本地语音配置变了就必须重启全部后端，否则 tts_mode 还是旧的。
+if ($ttsConfigChanged) {
+    Say "[4/4] 本地语音配置已变化：重启三位助手的后端以生效…"
+    $free0 = Stop-BackendProcess 8000
+    $free1 = Stop-BackendProcess 8001
+    $free2 = Stop-BackendProcess 8002
+    if (-not ($free0 -and $free1 -and $free2)) {
+        Say "[4/4] 端口没有完全释放，后端保留原语音配置；稍后可在游戏里重试"
+        $ttsConfigChanged = $false
     }
+}
+$waitTargetBackend = ($AssistantExplicit -or $NoGame)
+if (-not (Start-Backend $Assistant $waitTargetBackend)) {
+    Say "[失败] 后端未启动，查看：$LogDir\backend_*.err.log"
+    $started | ConvertTo-Json -Compress | Out-File -Encoding utf8 $PidFile
+    exit 1
+}
+# 其余后端也预热：不阻塞本次开局；下一次切换直接命中。
+foreach ($asst in $OtherAssistants) {
+    Start-Backend $asst $false | Out-Null
 }
 
 $started | ConvertTo-Json -Compress | Out-File -Encoding utf8 $PidFile
@@ -423,7 +620,9 @@ Say "服务状态："
 Say ("  LLM     http://127.0.0.1:$LlmPort/v1   " + $(if (Test-Url "http://127.0.0.1:$LlmPort/v1/models") {"就绪"} else {"加载中（不阻塞开局）"}))
 Say ("  TTS     http://127.0.0.1:$TtsPort       " + $(if (Test-Url "http://127.0.0.1:$TtsPort/health") {"就绪"} else {"加载中（不阻塞开局）"}))
 Say ("  KataGo  http://127.0.0.1:$KataPort/health   " + $(if (Test-Url "http://127.0.0.1:$KataPort/health" "ready") {"ready"} else {"预热中/不可用"}))
-Say ("  后端    http://127.0.0.1:$BackendPort/api/health   " + $(if (Test-Url "http://127.0.0.1:$BackendPort/api/health") {"200"} else {"未就绪"}))
+Say ("  Azure 后端    http://127.0.0.1:8000/api/health   " + $(if (Test-Backend 8000 "azure") {"就绪"} else {"加载中 / 不可用"}))
+Say ("  Bordeaux 后端 http://127.0.0.1:8001/api/health   " + $(if (Test-Backend 8001 "bordeaux") {"就绪"} else {"加载中 / 不可用"}))
+Say ("  Snowink 后端  http://127.0.0.1:8002/api/health   " + $(if (Test-Backend 8002 "snowink") {"就绪"} else {"加载中 / 不可用"}))
 Say ""
 
 if ($NoGame) {
@@ -439,7 +638,11 @@ if (-not (Test-Path $GodotExe)) {
 
 Say "启动游戏（Godot 4.6.3）…"
 $env:AZURE_SERVICES_MANAGED = "1"                # 告诉客户端：服务已由本脚本拉起，启动时不要再拉一遍
-$g = Start-Process -FilePath $GodotExe -ArgumentList @("--path", (Join-Path $Root "game")) -PassThru
+# 没显式 -Assistant 时**不传** --assistant：让游戏先显示「选择助手」页；
+# 选完后由 Launcher 调 dev_local.ps1 -SwitchOnly 确认目标端口（两位后端已各自常驻）。
+$gameArgs = @("--path", (Join-Path $Root "game"), "--")
+if ($AssistantExplicit) { $gameArgs += "--assistant=$Assistant" }
+$g = Start-Process -FilePath $GodotExe -ArgumentList $gameArgs -PassThru
 $started += $g.Id
 $started | ConvertTo-Json -Compress | Out-File -Encoding utf8 $PidFile
 Say "已启动。停止：powershell -NoProfile -ExecutionPolicy Bypass -File dev_local.ps1 -Stop"

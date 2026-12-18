@@ -1,9 +1,12 @@
+## 【跨文件】上游：—
+## 　　　　　下游：—
 class_name Coords
 extends RefCounted
 ## 棋盘坐标换算：与 KataGo/GTP 一致，列 A..T 跳过 I，行 19..1
 
 const SIZE := 19
 
+## 列号 → GTP 列字母（0=A … 7=H，8=J：跳过 I）
 static func letter(i: int) -> String:
 	return String.chr(65 + i + (1 if i >= 8 else 0))
 
@@ -20,6 +23,7 @@ static func gtp_to_xy(pos: String) -> Vector2i:
 		return Vector2i(-1, -1)
 	return Vector2i(col, SIZE - row)
 
+## 内部 (x, y) → GTP 坐标：x=列（跳过 I），y=行（上大下小，19..1）
 static func xy_to_gtp(x: int, y: int) -> String:
 	return letter(x) + str(SIZE - y)
 

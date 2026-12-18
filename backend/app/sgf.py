@@ -8,6 +8,9 @@
 - 所有函数都**不抛到端点**：``parse_sgf`` 用 ``{"ok": False, "error": ...}`` 返回；
   ``to_sgf`` 只做纯文本拼装，脏记录最多丢掉一条着法，不抛。
 """
+# 【跨文件】上游：main.py ｜ 下游：coords.py ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 from . import coords
 from .board import GoBoard
@@ -25,6 +28,7 @@ class SgfError(ValueError):
 # ================= 导出 =================
 
 def _escape(text) -> str:
+    """SGF 属性值转义：反斜杠写的转义符加倍，右方括号加反斜杠；``None`` 当空串。"""
     return str(text or "").replace("\\", "\\\\").replace("]", "\\]")
 
 
@@ -48,6 +52,7 @@ def _move_parts(m):
 
 
 def _to_sgf_point(gtp: str) -> str:
+    """GTP 坐标 → SGF 坐标（``Q16`` → ``pd``）；虚着（空串 / ``pass``）与非法坐标都返回空串。"""
     if gtp == "" or gtp.lower() == "pass":
         return ""
     x, y = coords.gtp_to_xy(gtp)
@@ -57,6 +62,7 @@ def _to_sgf_point(gtp: str) -> str:
 
 
 def _date_of(rec) -> str:
+    """棋谱日期（``YYYY-MM-DD``）：优先记录里的 ``date``，否则按本地时间格式化 ``ts``；都没有返回空串。"""
     d = str(rec.get("date") or "").strip()
     if d:
         return d[:10]
@@ -79,6 +85,7 @@ def _notes_of(rec) -> dict:
     out = {}
     if not isinstance(notes, list):
         return out
+    white = str(meta.get("white") or rec.get("white") or "Azure").strip() or "Azure"
     for n in notes:
         if not isinstance(n, dict):
             continue
@@ -89,7 +96,7 @@ def _notes_of(rec) -> dict:
         text = str(n.get("text") or "").strip()
         if move_no <= 0 or text == "":
             continue
-        who = "你" if str(n.get("side", "")) == "E" else "Azure"
+        who = "你" if str(n.get("side", "")) == "E" else white
         out.setdefault(move_no, []).append("%s：%s" % (who, text))
     return out
 
@@ -223,6 +230,7 @@ def _walk(text: str):
 
 
 def _first(node: dict, key: str, default: str = "") -> str:
+    """取节点某属性的第一个值（节点形如 ``{PROP: [value, ...]}``）；缺失 / 空列表 → ``default``。"""
     vals = node.get(key)
     if isinstance(vals, list) and vals:
         return str(vals[0])
@@ -247,7 +255,9 @@ def _comment_note(text: str, color: str):
     """SGF 注释 → ``(side, text)``：认导出时写的前缀（``你：`` / ``Azure：``），否则按落子方。"""
     s = str(text or "").strip()
     side = "E" if color == "black" else "A"
-    for prefix, val in (("Azure：", "A"), ("Azure:", "A"), ("你：", "E"), ("你:", "E")):
+    for prefix, val in (("Azure：", "A"), ("Azure:", "A"),
+                        ("Bordeaux：", "A"), ("Bordeaux:", "A"),
+                        ("你：", "E"), ("你:", "E")):
         if s.startswith(prefix):
             side = val
             s = s[len(prefix):].strip()

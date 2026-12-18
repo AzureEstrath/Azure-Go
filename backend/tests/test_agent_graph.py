@@ -327,7 +327,7 @@ class ToolMoveCandidateTest(unittest.TestCase):
         self.assertEqual((moves[0]["move"]["x"], moves[0]["move"]["y"]), (3, 15))
         self.assertFalse(moves[0]["move"]["pass"])
         self.assertEqual(agent.st.board.at(3, 15), "white")
-        self.assertTrue(agent._reveal_pending)
+        self.assertFalse(agent._reveal_pending, "v5.0.2：落子已先提交并推 state，不再延迟揭示")
 
     def test_pass_candidate_only_when_allowed(self):
         # 不允许虚着：pass 候选被拒 → 回退到引擎首选（Q16），这一手照下
@@ -348,7 +348,7 @@ class ToolMoveCandidateTest(unittest.TestCase):
         self.assertFalse(mv["pass"])
         self.assertTrue(0 <= mv["x"] < 19 and 0 <= mv["y"] < 19, "必须产出棋盘内的合法落点")
         self.assertEqual(agent.st.board.at(mv["x"], mv["y"]), "white")
-        self.assertTrue(agent._reveal_pending)
+        self.assertFalse(agent._reveal_pending, "v5.0.2：落子已先提交并推 state")
 
 
 # —— 以下为计划 07 · Task 3 追加（既有断言一个字符都没改；追加在文件末尾，是为了让上面的既有内容
@@ -838,7 +838,7 @@ class JosekiActiveSpeechTest(unittest.TestCase):
         text = _phase_texts(llm)[-1]
         self.assertNotIn(prompts.joseki_close_prompt("点三三·基本型", "（要点）", "左上", "azure"), text)
         self.assertNotIn(prompts.joseki_short_prompt("点三三·基本型", "（要点）", ai_gtp), text)
-        self.assertIn("全局局面分析", text, "退回普通感想（全局局面分析）")
+        self.assertIn("展开方向", text, "退回普通感想（布局阶段只说展开方向）")
         self.assertEqual(
             [e for e in agent.bus.of_type("joseki") if str(e.get("kind", "")) == "formed"], [],
             "未命中：她那一步也不发 joseki 事件")
@@ -1199,14 +1199,16 @@ class BusyWatchdogTest(unittest.TestCase):
         self.assertFalse(agent.busy, "超时必须归位")
         self.assertEqual(len(self._hints(bus)), 1, "看门狗照发一条可读提示")
         self.assertEqual(len(bus.of_type("speech")), 2, "第二条 speech（落子宣告）已到 ⇒ 僵尸越过了合成 await")
-        # —— 三条写入全都不许发生 ——
-        self.assertEqual(len(agent.st.moves), 1, "棋谱里只剩玩家那一手；她那一手必须被守卫拦下")
+        # v5.0.2：她的落子在她说话前就已提交并推 state；TTS 期间看门狗只负责结束回合，
+        # 不再撤销已经落下的棋（玩家看到的是真实发生的这一手）。
+        self.assertEqual(len(agent.st.moves), 2, "棋谱里包含她已提交的一手")
         self.assertEqual(agent.st.moves[0][0], "B")
+        self.assertEqual(agent.st.moves[1][0], "W")
         stones = [(x, y) for x in range(19) for y in range(19) if agent.st.board.at(x, y) != ""]
-        self.assertEqual(stones, [(3, 3)], "内部棋盘上只该有玩家那一颗子")
-        self.assertEqual([n["kind"] for n in agent.st.move_notes], ["review"],
-                         "逐手存档只该有玩家点评那一条；她的「用意」（kind=aim）不许写")
-        self.assertFalse(agent._reveal_pending, "旧一代不许置揭示标记")
+        self.assertEqual(len(stones), 2, "内部棋盘上应有玩家与她各一颗子")
+        self.assertEqual([n["kind"] for n in agent.st.move_notes], ["review", "aim"],
+                         "玩家点评 + 她的落子用意都已落盘")
+        self.assertFalse(agent._reveal_pending, "新版不再置延迟揭示标记")
 
     def test_late_writes_after_timeout_are_discarded(self):
         # 超时后旧那一代的所有写入全部作废（st.moves / bad_moves / move_notes 不变）
@@ -1533,8 +1535,9 @@ class DriftSettlementTest(unittest.TestCase):
         asyncio.run(run())
 
         self.assertFalse(agent.busy, "超时必须归位")
-        self.assertEqual(len(agent.st.moves), 1, "她那一手被守卫拦下（棋谱只剩玩家那一手）")
-        self.assertEqual(agent.event_log.all(), [], "作废的回合不许留下幽灵偏航事件")
+        # v5.0.2：落子与偏航记账都在 TTS 之前完成；看门狗只结束回合，不再撤销已发生的落子。
+        self.assertEqual(len(agent.st.moves), 2, "她那一手已提交")
+        self.assertEqual(len(agent.event_log.all()), 1, "偏航事件按实际落点记一次，不重复、不丢")
 
     def test_drift_is_rolled_once_per_turn_across_tool_rounds(self):
         """修复波 / Minor #3：走**真**工具轮（``decide → tools → decide``）也**只掷一次**。

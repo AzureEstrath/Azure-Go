@@ -13,6 +13,9 @@
 输出：{"ok":true,"inbox":...,"files":[{name,ext,kind,text,ocr,vlm,error,ms}],"ms":...}
 所有失败都落成 error 字段，不影响其他文件。
 """
+# 【跨文件】上游：— ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 import argparse
 import datetime
 import html
@@ -500,14 +503,19 @@ def _read_xlsx(path):
     return _clip("\n".join(texts))
 
 
-def _wait_vlm(url, seconds):
+def _wait_vlm(url, seconds, api_key=""):
     if not url or seconds <= 0:
         return False
     import urllib.request
+    headers = {}
+    key = str(api_key or "").strip()
+    if key:
+        headers["Authorization"] = "Bearer " + key
     deadline = time.time() + seconds
     while time.time() < deadline:
         try:
-            with urllib.request.urlopen(url.rstrip("/") + "/models", timeout=3) as resp:
+            req = urllib.request.Request(url.rstrip("/") + "/models", headers=headers)
+            with urllib.request.urlopen(req, timeout=3) as resp:
                 if resp.status == 200:
                     return True
         except Exception:  # noqa: BLE001
@@ -517,12 +525,17 @@ def _wait_vlm(url, seconds):
 
 
 def _image_text(img, args, ocr_engine):
-    """图片 → ``{"ocr","vlm","table"}``；课程表会额外给出按行列还原的 ``table``。"""
+    """图片 → ``{"ocr","vlm","table"}``；课程表会额外给出按行列还原的 ``table``。
+
+    v6.0.5：``--ocr-mode api`` / ``--no-local-fallback`` 时完全不加载本地 OCR / VLM 模型，
+    图片内容由云端 VLM API 读取（FILE_VLM_PROMPT 本就要求逐行读出文字与课程表）。
+    """
     out = {"ocr": "", "vlm": "", "table": []}
     if azure_peek is None:
         out["error"] = "azure_peek 导入失败"
         return out
-    if azure_peek.OCR_DIR.exists():
+    ocr_mode = str(getattr(args, "ocr_mode", "local") or "local")
+    if ocr_mode == "local" and azure_peek.OCR_DIR.exists():
         try:
             # 资料图要完整读，不能沿用窥屏的 400 字截断；长边放到 2600 保小字。
             items = azure_peek.run_ocr_items(ocr_engine, img, max_side=2600)
@@ -539,12 +552,15 @@ def _image_text(img, args, ocr_engine):
         try:
             out["vlm"] = azure_peek.run_vlm_api(
                 img, max(1280, int(args.max_side)), args.vlm_url, timeout=args.vlm_timeout,
-                prompt=FILE_VLM_PROMPT, max_tokens=900, system=FILE_VLM_SYSTEM)
+                prompt=FILE_VLM_PROMPT, max_tokens=900, system=FILE_VLM_SYSTEM,
+                api_key=str(getattr(args, "vlm_key", "") or ""),
+                model=str(getattr(args, "vlm_model", "") or ""))
         except Exception as e:  # noqa: BLE001
             out["vlm_error"] = repr(e)
-            # 只有本地权重存在、且 OCR 确实读不出内容时才回退 CPU；
-            # 公告类截图不再为了重复一遍 OCR 文本多等几分钟。
-            if azure_peek.VLM_GGUF.exists() and not _ocr_is_rich(out.get("ocr", "")):
+            # 只有本地权重存在、未禁用本地回退、且 OCR 确实读不出内容时才回退 CPU；
+            # API 版（--no-local-fallback）绝不碰本地模型。
+            if (not bool(getattr(args, "no_local_fallback", False))
+                    and azure_peek.VLM_GGUF.exists() and not _ocr_is_rich(out.get("ocr", ""))):
                 try:
                     out["vlm"] = azure_peek.run_vlm_cpu(
                         img, max(1280, int(args.max_side)), prompt=FILE_VLM_PROMPT, max_tokens=900)
@@ -621,16 +637,26 @@ def _process(path, args, ocr_engine):
     return item
 
 
-def main():
+def parse_args(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--inbox", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--vlm-url", default="")
+    ap.add_argument("--vlm-key", default="", help="云端 VLM API Key（留空=不带 Authorization）")
+    ap.add_argument("--vlm-model", default="", help="云端 VLM 模型 id（本机 llama-server 留空）")
+    ap.add_argument("--ocr-mode", choices=["local", "api", "off"], default="local",
+                    help="local=本地 RapidOCR/PaddleOCR；api/off=不加载本地 OCR，交给云端 VLM 读图")
+    ap.add_argument("--no-local-fallback", action="store_true",
+                    help="API 版：云端 VLM 失败时不回退本地 llama_cpp")
     ap.add_argument("--vlm-wait", type=float, default=60.0)
     ap.add_argument("--vlm-timeout", type=float, default=120.0)
     ap.add_argument("--max-side", type=int, default=1280)
     ap.add_argument("--max-files", type=int, default=16)
-    args = ap.parse_args()
+    return ap.parse_args(argv)
+
+
+def main():
+    args = parse_args()
     if azure_peek is not None:
         try:
             azure_peek._hide_console()
@@ -663,8 +689,9 @@ def main():
         files = files[:max(0, args.max_files)]
         log("待处理 %d 个文件" % len(files))
         ocr_engine = None
-        if azure_peek is not None and azure_peek.OCR_DIR.exists() and any(
-                p.suffix.lower() in IMAGE_EXTS | {".pdf"} for p in files):
+        if (args.ocr_mode == "local" and azure_peek is not None
+                and azure_peek.OCR_DIR.exists() and any(
+                    p.suffix.lower() in IMAGE_EXTS | {".pdf"} for p in files)):
             try:
                 log("加载 OCR…")
                 ocr_engine = azure_peek.load_ocr()
@@ -672,11 +699,12 @@ def main():
             except Exception as e:  # noqa: BLE001
                 log("OCR 加载失败（继续用文档文本 / VLM）：%r" % e)
         if args.vlm_url:
-            ready = _wait_vlm(args.vlm_url, args.vlm_wait)
-            log("VLM 服务%s：%s" % ("就绪" if ready else "未就绪", args.vlm_url))
-            if not ready:
+            if args.no_local_fallback:
+                log("云端 VLM API：%s（跳过本地服务等待）" % args.vlm_url)
+            else:
+                ready = _wait_vlm(args.vlm_url, args.vlm_wait, api_key=args.vlm_key)
+                log("VLM 服务%s：%s" % ("就绪" if ready else "未就绪", args.vlm_url))
                 # 没就绪也继续：图片可能仍有 OCR / 文档文本，不整批失败
-                pass
         for i, p in enumerate(files, 1):
             log("(%d/%d) %s" % (i, len(files), p.name))
             result["files"].append(_process(p, args, ocr_engine))

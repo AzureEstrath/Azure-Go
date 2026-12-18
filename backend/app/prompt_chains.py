@@ -11,6 +11,9 @@
 本模块只拼提示词：台词清洗（推理段剥离、舞台提示）仍全在 ``llm_chain.content_of`` 与
 ``AzureAgent.clean_reply``，不在这里。
 """
+# 【跨文件】上游：agent.py ｜ 下游：prompts.py ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.runnables import RunnableBranch

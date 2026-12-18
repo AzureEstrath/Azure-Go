@@ -31,6 +31,9 @@ v4.1.2 起每条日程先**自动分级**（``classify_item``）：
 
 纯逻辑，不读写数据库；时间与历史都可注入，便于门卫测试。
 """
+# 【跨文件】上游：exam_plan.py、main.py ｜ 下游：schedule_learning.py ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import datetime
 import math
@@ -76,6 +79,7 @@ GRADE_LABEL = {
 
 
 def _num(v, default=0.0):
+    """转 float；非数字 / NaN / inf 退回 ``default``。"""
     try:
         f = float(v)
     except (TypeError, ValueError, OverflowError):
@@ -84,6 +88,7 @@ def _num(v, default=0.0):
 
 
 def _int(v, default=0):
+    """转 int（截断）；非数字 / ``None`` 退回 ``default``。"""
     try:
         return int(v)
     except (TypeError, ValueError, OverflowError):
@@ -91,10 +96,12 @@ def _int(v, default=0):
 
 
 def _clamp(v, lo, hi):
+    """把 ``v`` 夹到 ``[lo, hi]``（入参假定是可比数值）。"""
     return max(lo, min(hi, v))
 
 
 def _time_minutes(text, default):
+    """``"08:30"`` → 当天分钟数（510）；格式不符 / 越界返回 ``default``（分钟）。"""
     m = re.match(r"^(\d{1,2})\s*:\s*(\d{1,2})$", str(text or "").strip())
     if not m:
         return default
@@ -270,6 +277,7 @@ def _score(priority, urgency, pref_bonus=0.0):
 
 
 def _ceil_ts(ts, step_sec=300):
+    """把墙钟秒按绝对时间轴向上取整到 ``step_sec`` 的整数倍（步长至少 1 秒）。"""
     step = max(1, int(step_sec))
     return float(int(math.ceil(float(ts) / step)) * step)
 
@@ -291,6 +299,13 @@ def _ceil_local(ts, step_sec=1800):
 
 
 def _day_bounds(day_index, ref, start_min, end_min, buffer_min=0):
+    """某一工作日窗口的绝对时间区间 ``(start_ts, end_ts)``；当天则从 ``ref`` 向上取整开始。
+
+    **输入**：``day_index`` 相对 ``ref`` 的天数，``start_min`` / ``end_min`` 为日内起止分钟，
+    ``buffer_min`` 是末尾预留的缓冲分钟。
+    **输出**：可用的 ``(start, end)``；窗口短于 ``MIN_SLOT_MIN``、日期或时刻非法返回 ``None``。
+    **跨文件**：``plan`` / ``free_slots`` / ``should_replan`` 共用同一套日内窗口口径。
+    """
     base = datetime.datetime.fromtimestamp(ref)
     d = base.date() + datetime.timedelta(days=int(day_index))
     end_min = max(start_min + MIN_SLOT_MIN, end_min - max(0, int(buffer_min)))
@@ -327,6 +342,7 @@ def _free_slots(start, end, busy):
 
 
 def _fmt_range(start_ts, duration_min):
+    """自动安排的时刻文案：``YYYY-MM-DD HH:MM-HH:MM（自动安排）``（按本地时间格式化）。"""
     a = datetime.datetime.fromtimestamp(start_ts)
     b = datetime.datetime.fromtimestamp(start_ts + duration_min * 60)
     return "%s %s-%s（自动安排）" % (a.date().isoformat(), a.strftime("%H:%M"), b.strftime("%H:%M"))

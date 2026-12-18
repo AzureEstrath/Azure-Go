@@ -25,6 +25,9 @@
 （「本局没量到」≠「本局量到 0」；口径与 ``blunder.*`` / ``weak.*`` / ``persona.topic.*`` 统一），
 只有 ``x`` 里**有**的键才参与 EMA，脏值（非数字）当 0 参与、同样不抛。
 """
+# 【跨文件】上游：agent.py、prompts.py ｜ 下游：coords.py ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import json
 import math

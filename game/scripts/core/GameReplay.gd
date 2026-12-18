@@ -1,3 +1,5 @@
+## 【跨文件】上游：—
+## 　　　　　下游：—
 class_name GameReplay
 extends RefCounted
 ## 棋谱本地重放（v3.11.5）：把 [[color, gtp], ...] 还原成第 n 手的盘面，供棋谱库预览。
@@ -9,6 +11,7 @@ extends RefCounted
 const SIZE := 19
 const DIRS := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
 
+## 重放前 n 手 → 盘面棋子数组；n 夹到 [0, 总手数]，最后一手的点补 `last: true`
 static func stones_at(moves, n: int) -> Array:
 	var grid: Array = []
 	for x in SIZE:
@@ -36,6 +39,7 @@ static func stones_at(moves, n: int) -> Array:
 		last = xy
 	return _stones(grid, last)
 
+## 在 (x, y) 落子，并提掉四周无气的对方棋块（打劫不判，入库前后端已校验）
 static func _place(grid: Array, x: int, y: int, color: String) -> void:
 	grid[x][y] = color
 	var opp := "white" if color == "black" else "black"
@@ -49,6 +53,7 @@ static func _place(grid: Array, x: int, y: int, color: String) -> void:
 			for p in group:
 				grid[p.x][p.y] = ""
 
+## 从 (x, y) 洪泛收集同色连通块，返回块内各点
 static func _group(grid: Array, x: int, y: int, color: String) -> Array[Vector2i]:
 	var out: Array[Vector2i] = []
 	var seen := {Vector2i(x, y): true}
@@ -65,6 +70,7 @@ static func _group(grid: Array, x: int, y: int, color: String) -> Array[Vector2i
 				stack.append(q)
 	return out
 
+## 数一个棋块的气（只用于判「是否为 0」，共用空点重复计数不影响结论）
 static func _liberties(grid: Array, group: Array[Vector2i]) -> int:
 	var libs := 0
 	for p in group:
@@ -75,6 +81,7 @@ static func _liberties(grid: Array, group: Array[Vector2i]) -> int:
 				libs += 1
 	return libs
 
+## 盘面 → 输出数组（y=0 是顶行）；与最后一手重合的点补 `last: true`
 static func _stones(grid: Array, last: Vector2i) -> Array:
 	var out: Array = []
 	for y in SIZE:
@@ -88,6 +95,7 @@ static func _stones(grid: Array, last: Vector2i) -> Array:
 			out.append(d)
 	return out
 
+## 从一手棋里认出颜色（数组首项或字典 color / c），认不出回空串
 static func _color_of(m) -> String:
 	var c := ""
 	if typeof(m) == TYPE_ARRAY and (m as Array).size() >= 2:
@@ -101,6 +109,7 @@ static func _color_of(m) -> String:
 		return "white"
 	return ""
 
+## 从一手棋里取出 GTP 坐标（数组第二项或字典 gtp），取不到回空串
 static func _gtp_of(m) -> String:
 	if typeof(m) == TYPE_ARRAY and (m as Array).size() >= 2:
 		return str(m[1]).strip_edges()

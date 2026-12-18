@@ -1,3 +1,5 @@
+## 【跨文件】上游：—
+## 　　　　　下游：—
 class_name GameReport
 extends Control
 ## 棋谱战报画布（v3.11.5）：独立 2D 渲染，不截主界面、不受 3D 相机 / 侧栏影响。
@@ -19,6 +21,7 @@ var _text_root: Control = null
 ## 一张战报要叠一百多个 Label：字体只建一次（`GufengTheme.font()` 每次都会新建 SystemFont + 回退）
 static var _report_font: Font = null
 
+## 入场：忽略鼠标、按固定尺寸铺画布，建文字层并首次重建文字
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	size = REPORT_SIZE
@@ -28,6 +31,7 @@ func _ready() -> void:
 	add_child(_text_root)
 	_rebuild_text()
 
+## 喂战报数据：记下后（树内）重建文字层并请求重绘棋盘
 func set_data(d: Dictionary) -> void:
 	data = d
 	if is_inside_tree():
@@ -78,10 +82,11 @@ static func pick_losses(losses, move_no: int, limit := LOSSES_LIMIT) -> Array:
 	return out
 
 ## 一行点评 / 亏损：只拼接后端字段，不评判
-static func note_line(n: Dictionary) -> String:
-	var who := "你" if str(n.get("side", "")) == "E" else "Azure"
+static func note_line(n: Dictionary, assistant := "Azure") -> String:
+	var who := "你" if str(n.get("side", "")) == "E" else assistant
 	return "第%d手 · %s：%s" % [int(n.get("move_no", 0)), who, str(n.get("text", "")).strip_edges()]
 
+## 亏损手一行文案：`第N手 GTP：原因`，只拼后端字段、不做评判
 static func loss_line(l: Dictionary) -> String:
 	return "第%d手 %s：%s" % [int(l.get("move_no", 0)), str(l.get("gtp", "")), str(l.get("reason", ""))]
 
@@ -97,6 +102,7 @@ static func move_strip(move_seq, move_no: int, limit := 14) -> String:
 		parts.append(str(v))
 	return " · ".join(parts)
 
+## 形势一行文案：没有分析数据时给「—」，否则黑胜率 + 目差
 static func info_line(wr: float, score: float, has_info: bool) -> String:
 	if not has_info:
 		return "形势：—"
@@ -104,8 +110,10 @@ static func info_line(wr: float, score: float, has_info: bool) -> String:
 
 # ================= 文字（Label 叠加） =================
 
+## 造并挂一个文字 Label（共用一份字体）：`display` 走标题字体，`wrap` 为真自动折行，否则裁切
 func _add_label(parent: Node, text: String, pos: Vector2, box: Vector2, fs: int,
-		color: Color, align := HORIZONTAL_ALIGNMENT_LEFT, wrap := false) -> Label:
+		color: Color, align := HORIZONTAL_ALIGNMENT_LEFT, wrap := false,
+		display := false) -> Label:
 	if _report_font == null:
 		_report_font = GufengTheme.font()
 	var l := Label.new()
@@ -113,7 +121,7 @@ func _add_label(parent: Node, text: String, pos: Vector2, box: Vector2, fs: int,
 	l.position = pos
 	l.size = box
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	l.add_theme_font_override("font", _report_font)
+	l.add_theme_font_override("font", GufengTheme.display_font() if display else _report_font)
 	l.add_theme_font_size_override("font_size", fs)
 	l.add_theme_color_override("font_color", color)
 	l.horizontal_alignment = align
@@ -125,6 +133,8 @@ func _add_label(parent: Node, text: String, pos: Vector2, box: Vector2, fs: int,
 	parent.add_child(l)
 	return l
 
+## 重建全部文字层：标题 / 日期 / 印章字 / 形势 / 手顺 / 四边坐标，
+## 末尾用 VBox 排关键点评与亏损手
 func _rebuild_text() -> void:
 	if _text_root == null:
 		return
@@ -132,15 +142,18 @@ func _rebuild_text() -> void:
 		c.free()
 	var move_no := int(data.get("move_no", 0))
 	var total := int(data.get("total_moves", move_no))
+	var who := str(data.get("assistant", "Azure")).strip_edges()
+	who = who if who != "" else "Azure"
 	var pos_line := "复盘至第 %d / %d 手" % [move_no, total] if bool(data.get("reviewing", false)) else "第 %d 手" % move_no
-	_add_label(_text_root, "Azure · 围棋陪练", Vector2(64, 62), Vector2(760, 66), 44, GufengTheme.INK)
+	_add_label(_text_root, who + " · 围棋陪练", Vector2(64, 62), Vector2(760, 66), 40,
+		GufengTheme.INK, HORIZONTAL_ALIGNMENT_LEFT, false, true)
 	var user := str(data.get("user", "")).strip_edges()
-	_add_label(_text_root, "对局战报 · 执黑 %s · 执白 Azure" % (user if user != "" else "你"),
+	_add_label(_text_root, "对局战报 · 执黑 %s · 执白 %s" % [(user if user != "" else "你"), who],
 		Vector2(66, 138), Vector2(700, 32), 20, GufengTheme.INK_SOFT)
 	# 右边界留到印章左侧（1040），别再让时间压到朱砂印上
 	_add_label(_text_root, str(data.get("date", "")), Vector2(700, 118), Vector2(304, 28), 18,
 		GufengTheme.INK_SOFT, HORIZONTAL_ALIGNMENT_RIGHT)
-	_add_label(_text_root, "亚", Vector2(REPORT_SIZE.x - 160, 62), Vector2(78, 78), 42,
+	_add_label(_text_root, str(data.get("assistant_mark", "A")), Vector2(REPORT_SIZE.x - 160, 62), Vector2(78, 78), 42,
 		GufengTheme.ON_ACCENT, HORIZONTAL_ALIGNMENT_CENTER)
 	_add_label(_text_root, "%s · %s" % [pos_line,
 		info_line(float(data.get("winrate", 0.5)), float(data.get("score", 0.0)),
@@ -179,7 +192,7 @@ func _rebuild_text() -> void:
 			18, GufengTheme.INK_SOFT)
 	else:
 		for n in notes:
-			var l := _add_label(vb, note_line(n), Vector2.ZERO, Vector2(REPORT_SIZE.x - 128, 48),
+			var l := _add_label(vb, note_line(n, who), Vector2.ZERO, Vector2(REPORT_SIZE.x - 128, 48),
 				18, GufengTheme.INK, HORIZONTAL_ALIGNMENT_LEFT, true)
 			l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var losses := pick_losses(data.get("losses", []), move_no)
@@ -193,6 +206,7 @@ func _rebuild_text() -> void:
 
 # ================= 画布（棋盘 / 印章底 / 分隔线） =================
 
+## 画布入口：纸底、内框线、朱砂印章底，再画棋盘与一条分隔线（文字全由上层 Label 负责）
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, REPORT_SIZE), GufengTheme.PAPER)
 	draw_rect(Rect2(26, 26, REPORT_SIZE.x - 52, REPORT_SIZE.y - 52),
@@ -204,6 +218,7 @@ func _draw() -> void:
 	draw_line(Vector2(64, BOARD_RECT.end.y + 22), Vector2(REPORT_SIZE.x - 64, BOARD_RECT.end.y + 22),
 		Color(GufengTheme.INK, 0.22), 1.0)
 
+## 画棋盘：木底与外框、可选的领地热力图、19 路网格与星位、全部棋子（最后一手加朱砂环）
 func _draw_board() -> void:
 	draw_rect(BOARD_RECT.grow(CELL * 0.55), Color(0.722, 0.635, 0.463))
 	draw_rect(BOARD_RECT.grow(CELL * 0.55), Color(0.243, 0.180, 0.094, 0.55), false, 2.0)

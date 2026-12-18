@@ -12,6 +12,9 @@
 落点侧只做「弱化」不做「强化」：在既有 ``moveInfos`` 里按档位对应的胜率容差挑一个合法点，
 档位 5 = 恒走最优解（与没开功能逐字一致），档位越低容差越大、越可能选次优。
 """
+# 【跨文件】上游：agent.py ｜ 下游：coords.py ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import random
 
@@ -34,6 +37,7 @@ EASIER_WORDS = ("太难", "好难", "太强", "下不过", "让着我", "放水"
 
 
 def clamp_level(value, default: int = BASE_DEFAULT) -> int:
+    """把档位夹进 1..5；转不出整数的脏值用 ``default``（不抛）。"""
     try:
         n = int(value)
     except (TypeError, ValueError):
@@ -114,6 +118,7 @@ class AdaptiveDifficulty:
     """局内状态：基线（画像修正后）+ 当前档位 + 调整冷却。"""
 
     def __init__(self, enabled=False, base=BASE_DEFAULT, spread=SPREAD_DEFAULT, rng=None):
+        """记住开关与基线配置，当前档位先落在基线，冷却从「很久以前」开始。"""
         self.enabled = bool(enabled)
         self.base_cfg = clamp_level(base)
         try:
@@ -137,6 +142,13 @@ class AdaptiveDifficulty:
         return self.level
 
     def configure(self, enabled=None, base=None, profile_shift: int = 0):
+        """运行期改设置：只覆盖传入的项，然后按新基线重置这一局的档位。
+
+        **输入**：``enabled`` 开关（``None`` 表示不改）、``base`` 配置基线（``None`` 表示不改）、
+        ``profile_shift`` 画像修正（通常 ±1 档）。
+        **输出**：无返回值；内部调用 ``reset``，当前档位回到基线、样本与冷却清空。
+        **硬约束**：基线仍受 1..5 夹取；之后的波动由 ``_apply`` 限制在「基线 ± ``spread``」内。
+        """
         if enabled is not None:
             self.enabled = bool(enabled)
         if base is not None:
@@ -144,6 +156,11 @@ class AdaptiveDifficulty:
         self.reset(profile_shift)
 
     def _apply(self, delta: int, reason: str) -> bool:
+        """尝试挪一档：``level + delta`` 夹进「基线 ± spread」与 1..5。
+
+        **输出**：真的变了返回 ``True``（并记下调整理由），没变（已到边界）返回 ``False``。
+        **硬约束**：档位永不越过基线 ± ``spread``，也永不超出 1..5。
+        """
         lo = max(LEVEL_MIN, self.base - self.spread)
         hi = min(LEVEL_MAX, self.base + self.spread)
         new_level = max(lo, min(hi, self.level + int(delta)))

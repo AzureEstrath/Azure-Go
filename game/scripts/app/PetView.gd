@@ -1,3 +1,5 @@
+## 【跨文件】上游：PetShell.gd
+## 　　　　　下游：—
 class_name PetView
 extends Control
 ## 桌宠主界面（PetShell 的“身体”）。
@@ -24,8 +26,10 @@ signal files_review_requested
 signal schedule_feedback_requested(id: int, outcome: String, actual_min: int)
 signal schedule_plan_cancel_requested(group: String)
 signal go_requested
+signal boardgame_requested
 signal size_selected(height: int)
 signal prebuilt_tts_toggled(on: bool)
+signal companion_toggled(on: bool)
 signal think_level_selected(level: int)
 signal test_reset_requested
 signal quit_requested
@@ -57,10 +61,18 @@ const INERTIA_MAX := 1600.0
 const BLUSH_SEC := 1.6
 
 var pet_height := 160
+## 当前助手（v4.8.0）：名字 / 副标题 / 色块占位由 PetShell 在加入场景树前写入。
+var assistant_name := "Azure"
+var assistant_tagline := "温柔 · 含蓄 · 青蓝与宣纸"
+var assistant_color := Color(0.33, 0.62, 0.82)
+var assistant_accent := Color(0.14, 0.48, 0.46)
+var pet_texture_path := "res://assets/azure_pet.png"
+var thinking_text := "Azure 思考中…"
 
 var _tex: Texture2D
 var _pet_anchor: Control
 var _pet_tex: TextureRect
+var _pet_mark: Label
 var _bubble: PanelContainer
 var _bubble_label: Label
 var _bubble_until := 0
@@ -76,6 +88,7 @@ var _chat_input: LineEdit
 var _chat_send: Button
 var _chat_status: Label
 var _chat_avatar: TextureRect
+var _chat_title: Label
 var _chat_sub: Label
 var _chat_dock: PanelContainer
 var _think_label: Label
@@ -111,6 +124,18 @@ var _files_review: Button
 var _files_close: Button
 var _files_actions: GridContainer
 var _files_bottom: GridContainer
+# 手账封面（v6.0.0）：今日日期印章 + 今天有几项 / 下一件，随 set_schedule_items 刷新。
+var _files_today_num: Label
+var _files_today_title: Label
+var _files_today_sub: Label
+var _files_cover: PanelContainer
+var _files_affinity_bar: ProgressBar
+var _files_affinity_text: Label
+var _affinity := -1.0
+# 航次手账的三个助手色调（v6.0.0）：Azure 青蓝 / Bordeaux 暗金 / Snowink 雨青。
+# 只作用于日程面板，不改变聊天、菜单与全局主题。
+var _journal_accent := Color(0.12, 0.42, 0.39)
+var _journal_wash := Color(0.973, 0.984, 0.992, 0.92)
 var _reminder: PanelContainer
 var _reminder_label: Label
 var _reminder_until := 0
@@ -118,14 +143,18 @@ var _hover_card: PanelContainer
 var _hover_label: Label
 var _online_dot: Label
 var _fx: FxLayer
-# 聊天历史清洗：旧记忆里可能存着 [[tone:...]] / {动作} 这类舞台标记，面板里不能原样显示。
+# 聊天历史清洗：旧记忆里可能存着 [[tone:...]] / [[mood:...]] / {动作} 这类舞台标记，面板里不能原样显示。
 var _tone_tag_re := RegEx.new()
+var _meta_tag_re := RegEx.new()
 var _action_tag_re := RegEx.new()
+var _tool_tag_re := RegEx.new()
 
 var _chat_open := false
 var _files_open := false
 var _menu_open := false
 var _prebuilt_check: CheckBox
+var _companion_check: CheckBox
+var _companion_on := false
 var _think_opt: OptionButton
 var _pet_box := Rect2()
 var _window_dragging := false
@@ -145,6 +174,7 @@ var _t := 0.0
 class FxLayer extends Control:
 	var host = null
 
+	## FxLayer 每帧重绘时由 Godot 调用；把特效绘制转交给宿主 PetView.draw_fx。
 	func _draw() -> void:
 		if host != null:
 			host.draw_fx(self)
@@ -153,18 +183,26 @@ class GridLayer extends Control:
 	"""周课表的底格：只画表头 / 网格线，课程块是它的子节点（可跨行）。"""
 	var host = null
 
+	## GridLayer 重绘时由 Godot 调用；把表头与网格线绘制转交给宿主 draw_schedule_table。
 	func _draw() -> void:
 		if host != null:
 			host.draw_schedule_table(self, size)
 
+## 节点进入场景树时调用：初始化主题、编译聊天清洗用正则、载入头像贴图并构建全部子面板，
+## 随后应用窗口尺寸、恢复上次位置、做一次布局并开启逐帧处理。
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if theme == null:
 		theme = GufengTheme.build_theme(GufengTheme.font())
 	_tone_tag_re.compile("\\[\\[?\\s*tone\\s*[:：]\\s*[a-zA-Z]+\\s*\\]\\]?")
+	# 情绪小调用 / 旧模型偶尔会吐 [[mood:+0.15,+0.25,+0.10]]；所有双中括号标记整段丢弃。
+	_meta_tag_re.compile("\\[\\[[^\\[\\]]*\\]\\]")
 	_action_tag_re.compile("\\{([^{}\"\\n]{1,16})\\}")
-	_tex = load("res://assets/azure_pet.png") as Texture2D
+	# v5.0.3：模型偶发把工具调用原文（<tool_call><function=MoodDelta>…）写进 content，
+	# 旧聊天记录里也已经存过；显示前整段丢掉，绝不画进气泡。
+	_tool_tag_re.compile("<tool_call>.*?</tool_call>|<function\\s*=[^>]*>.*?</function>|</?(?:tool_call|function|parameter)(?:\\s*=[^>]*)?>")
+	_tex = _load_pet_texture()
 	_build()
 	resized.connect(_layout)
 	_apply_window_size(_base_size(), false)
@@ -172,9 +210,37 @@ func _ready() -> void:
 	_layout()
 	set_process(true)
 
+## 有立绘就用立绘；两位助手现在都有 2D 头像（Azure / Bordeaux）。
+## 贴图缺失时才退回助手色块占位（圆形遮罩与描边由 `_circle_mask_shader` 负责）。
+func _load_pet_texture() -> Texture2D:
+	var path := pet_texture_path.strip_edges()
+	if path != "" and ResourceLoader.exists(path):
+		var t := load(path) as Texture2D
+		if t != null:
+			return t
+	return _placeholder_texture()
+
+## 用 assistant_color 生成 256×256 的竖向渐变占位贴图，并叠加柔和的斜向高光。
+## 只在 _load_pet_texture 找不到立绘时调用。
+func _placeholder_texture() -> Texture2D:
+	var n := 256
+	var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
+	var top := assistant_color.lightened(0.16)
+	var bottom := assistant_color.darkened(0.24)
+	for y in n:
+		var c := top.lerp(bottom, float(y) / float(n - 1))
+		for x in n:
+			# 柔和的斜向高光，避免纯色块显得像占位方框。
+			var k := 0.06 * (1.0 - absf(float(x) / n - 0.35) * 2.0)
+			img.set_pixel(x, y, c.lightened(clampf(k, 0.0, 1.0)))
+	return ImageTexture.create_from_image(img)
+
 # ================= 构建 =================
 
+## 构建桌宠本体：情绪气泡、可拖动头像（圆形遮罩，缺图时叠名字首字）、特效层，
+## 再依次构建右键菜单、聊天面板、资料与日程面板以及浮层卡片。
 func _build() -> void:
+	_init_journal_tone()
 	_bubble = PanelContainer.new()
 	_bubble.name = "PetBubble"
 	_bubble.add_theme_stylebox_override("panel", GufengTheme.bubble_ai())
@@ -204,12 +270,24 @@ func _build() -> void:
 	_pet_tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	# v4.2.7：桌宠改为圆形头像——方形容器 + 圆形遮罩；透明背景补成纸色圆底，外圈一圈淡墨描边。
 	var mat := ShaderMaterial.new()
-	mat.shader = _circle_mask_shader()
+	mat.shader = GufengTheme.circle_mask_shader()
 	mat.set_shader_parameter("bg_color", Color(GufengTheme.PANEL_SOFT, 0.96))
 	mat.set_shader_parameter("ring_color", Color(GufengTheme.ACCENT, 0.85))
 	mat.set_shader_parameter("ring_width", 0.027)
 	_pet_tex.material = mat
 	_pet_anchor.add_child(_pet_tex)
+	# 贴图缺失时的兜底：在色块上叠一个名字首字母占位。
+	if pet_texture_path.strip_edges() == "" or not ResourceLoader.exists(pet_texture_path):
+		_pet_mark = Label.new()
+		_pet_mark.name = "PetMark"
+		_pet_mark.text = assistant_name.substr(0, 1).to_upper()
+		_pet_mark.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_pet_mark.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		_pet_mark.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_pet_mark.add_theme_font_size_override("font_size", 64)
+		_pet_mark.add_theme_color_override("font_color", Color(1, 1, 1, 0.92))
+		_pet_mark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_pet_anchor.add_child(_pet_mark)
 
 	_fx = FxLayer.new()
 	_fx.host = self
@@ -222,6 +300,8 @@ func _build() -> void:
 	_build_files()
 	_build_cards()
 
+## 构建右键菜单：透明命中遮罩（点空白处收起）、标题 / 关闭、聊天 / 资料 / 围棋入口、
+## 尺寸预设，以及「清理测试」（两次确认）与退出按钮，并挂上 4 秒确认计时器。
 func _build_menu() -> void:
 	# 菜单打开时的薄纱：既压暗背景，也让「点空白处收起菜单」在透明窗上可靠命中
 	_menu_veil = ColorRect.new()
@@ -238,13 +318,13 @@ func _build_menu() -> void:
 
 	_menu = PanelContainer.new()
 	_menu.name = "PetMenu"
-	_menu.add_theme_stylebox_override("panel", GufengTheme.panel(9))
+	_menu.add_theme_stylebox_override("panel", GufengTheme.compact_panel(4))
 	_menu.mouse_filter = Control.MOUSE_FILTER_STOP
 	_menu.visible = false
 	add_child(_menu)
 
 	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 5)
+	vb.add_theme_constant_override("separation", 4)
 	_menu.add_child(vb)
 
 	var head := HBoxContainer.new()
@@ -256,11 +336,17 @@ func _build_menu() -> void:
 	_online_dot.add_theme_color_override("font_color", GufengTheme.CINNABAR)
 	head.add_child(_online_dot)
 	var title := Label.new()
-	title.text = "Azure"
+	title.text = assistant_name
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.add_theme_font_size_override("font_size", 13)
+	title.add_theme_font_override("font", GufengTheme.display_font())
+	title.add_theme_font_size_override("font_size", 15)
 	title.add_theme_color_override("font_color", GufengTheme.INK)
 	head.add_child(title)
+	var ver := Label.new()
+	ver.text = "v6.0.5"
+	ver.add_theme_font_size_override("font_size", 9)
+	ver.add_theme_color_override("font_color", Color(GufengTheme.INK_SOFT, 0.72))
+	head.add_child(ver)
 	var close := Button.new()
 	close.text = "×"
 	close.custom_minimum_size = Vector2(24, 24)
@@ -276,17 +362,48 @@ func _build_menu() -> void:
 		close_menu()
 		open_chat())
 
-	var files := _menu_button(vb, "资料与日程")
+	# 资料与日程 + 陪伴模式并排：多一个入口但不额外占一行高度（小窗菜单不能被裁）。
+	var tools_row := HBoxContainer.new()
+	tools_row.add_theme_constant_override("separation", 4)
+	vb.add_child(tools_row)
+	var files := _menu_button(tools_row, "资料与日程")
+	files.custom_minimum_size = Vector2(116, 28)   # 和「陪伴」并排，给小窗菜单留出勾选框
 	files.tooltip_text = "把 assistant_files/inbox 的资料经 OCR / VLM 整理成日程"
 	files.pressed.connect(func():
 		close_menu()
 		open_files())
 
-	var go := _menu_button(vb, "围棋陪练", true)
+	_companion_check = CheckBox.new()
+	_companion_check.text = "陪伴"
+	_companion_check.custom_minimum_size = Vector2(0, 26)
+	_companion_check.tooltip_text = "开着时，我会更快地看一眼你在做什么；\n" \
+		+ "不认识的应用或游戏会先搭句话，再后台问一下。\n" \
+		+ "聊天 / 支付 / 账号类窗口照旧不猜内容。"
+	_companion_check.add_theme_font_size_override("font_size", 10)
+	_companion_check.add_theme_color_override("font_color", GufengTheme.INK)
+	_companion_check.toggled.connect(func(on: bool):
+		_companion_on = on
+		companion_toggled.emit(on))
+	tools_row.add_child(_companion_check)
+
+	# 两种娱乐模式并排，省一行高度：240×280 的小窗里菜单不能被裁到底部。
+	var play_row := HBoxContainer.new()
+	play_row.add_theme_constant_override("separation", 4)
+	vb.add_child(play_row)
+
+	var go := _menu_button(play_row, "围棋陪练", true)
+	go.custom_minimum_size = Vector2(0, 28)
 	go.tooltip_text = "单独打开围棋窗口；关闭后棋局保留"
 	go.pressed.connect(func():
 		close_menu()
 		go_requested.emit())
+
+	var board := _menu_button(play_row, "深海科考", true)
+	board.custom_minimum_size = Vector2(0, 28)
+	board.tooltip_text = "邀请 1~3 位助手，一起玩一局深海桌游"
+	board.pressed.connect(func():
+		close_menu()
+		boardgame_requested.emit())
 
 	var size_row := HBoxContainer.new()
 	size_row.add_theme_constant_override("separation", 4)
@@ -342,19 +459,20 @@ func _build_menu() -> void:
 	add_child(_clear_data_timer)
 
 	var hint := Label.new()
-	hint.text = "左键摸摸 · 拖动悬浮球 · 右键菜单"
+	hint.text = "左键摸摸 · 右键菜单"
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	hint.custom_minimum_size = Vector2(176, 0)
 	hint.add_theme_font_size_override("font_size", 9)
 	hint.add_theme_color_override("font_color", Color(GufengTheme.INK_SOFT, 0.8))
 	vb.add_child(hint)
 	_menu.reset_size()
 
+## 新建菜单项按钮并挂到 parent；primary 为真时用印章样式，否则用普通按钮样式。
+## 返回该按钮，供调用方继续连接 pressed 信号。
 func _menu_button(parent: Node, text: String, primary := false) -> Button:
 	var b := Button.new()
 	b.text = text
-	b.custom_minimum_size = Vector2(176, 30)
+	b.custom_minimum_size = Vector2(176, 28)
 	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	if primary:
 		GufengTheme.apply_seal_button(b, false)
@@ -363,6 +481,8 @@ func _menu_button(parent: Node, text: String, primary := false) -> Button:
 	parent.add_child(b)
 	return b
 
+## 「清理测试」按下时调用：首次点击进入 4 秒确认态并改写按钮文案；
+## 确认期内再次点击才收起菜单并发出 test_reset_requested，交给 PetShell 清理数据。
 func _on_clear_data_pressed() -> void:
 	var now := Time.get_ticks_msec()
 	if _clear_data_armed_until <= 0 or now > _clear_data_armed_until:
@@ -376,6 +496,8 @@ func _on_clear_data_pressed() -> void:
 	close_menu()
 	test_reset_requested.emit()
 
+## 取消清理确认：清空确认截止时间、停掉计时器并把按钮文案恢复为「清理测试」。
+## 菜单收起或确认超时都会走到这里。
 func _disarm_clear_data() -> void:
 	_clear_data_armed_until = 0
 	if _clear_data_timer != null:
@@ -383,6 +505,8 @@ func _disarm_clear_data() -> void:
 	if _clear_data_btn != null:
 		_clear_data_btn.text = "清理测试"
 
+## 清空聊天面板与内存流水 _chat_items，删除全部消息行、清空状态文字并滚到底部。
+## 由 PetShell 在测试清理成功后调用；后端返回空历史本身不会清屏。
 func clear_chat() -> void:
 	"""测试清理后强制清空聊天面板（后端空历史本身不会清屏，所以这里单独走一条）。"""
 	_chat_items.clear()
@@ -395,21 +519,32 @@ func clear_chat() -> void:
 		_chat_status.text = ""
 	_scroll_chat()
 
+## 同步「预制音」勾选状态但不触发 prebuilt_tts_toggled；PetShell 启动时用配置值回填。
 func set_prebuilt_tts(on: bool) -> void:
 	if _prebuilt_check != null:
 		_prebuilt_check.set_pressed_no_signal(on)     # 只同步勾选状态，不反向触发 `prebuilt_tts_toggled`
 
+## 同步「陪伴模式」勾选状态但不触发 companion_toggled；PetShell 启动 / 关闭时回填。
+func set_companion(on: bool) -> void:
+	_companion_on = bool(on)
+	if _companion_check != null:
+		_companion_check.set_pressed_no_signal(_companion_on)
+
+## 设置聊天思考档位（夹在 0~3）并刷新四档分段按钮样式；PetShell 启动时回填配置。
 func set_think_level(level: int) -> void:
 	_think_level = clampi(level, 0, 3)
 	for i in _think_buttons.size():
 		GufengTheme.apply_seg_button(_think_buttons[i], i == _think_level)
 
+## 点击某一思考档按钮时调用：记录并夹紧档位、刷新分段样式，
+## 再发出 think_level_selected 交给 PetShell 写回配置。
 func _on_think_pick(level: int) -> void:
 	_think_level = clampi(level, 0, 3)
 	for i in _think_buttons.size():
 		GufengTheme.apply_seg_button(_think_buttons[i], i == _think_level)
 	think_level_selected.emit(_think_level)
 
+## 在 parent 里插入一条 1 像素高的淡墨分隔线，不接收鼠标事件。
 func _rule(parent: Node) -> void:
 	var r := ColorRect.new()
 	r.color = Color(GufengTheme.INK, 0.20)
@@ -417,10 +552,12 @@ func _rule(parent: Node) -> void:
 	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(r)
 
+## 构建聊天面板：头像 / 标题 / 关闭组成的头部、可滚动消息区、状态行，
+## 以及底部托盘（预制音开关、四档思考、输入框与发送按钮）。
 func _build_chat() -> void:
 	_chat = PanelContainer.new()
 	_chat.name = "ChatPanel"
-	_chat.add_theme_stylebox_override("panel", GufengTheme.panel(9))
+	_chat.add_theme_stylebox_override("panel", GufengTheme.compact_panel(8))
 	_chat.mouse_filter = Control.MOUSE_FILTER_STOP
 	_chat.visible = false
 	add_child(_chat)
@@ -432,7 +569,7 @@ func _build_chat() -> void:
 	# v4.4.0（方案 A · 雾窗）：标题条是一张很小的名片，头像 / 状态 / 关闭都在这里。
 	var head_panel := PanelContainer.new()
 	head_panel.name = "ChatHeader"
-	head_panel.add_theme_stylebox_override("panel", GufengTheme.chat_header())
+	head_panel.add_theme_stylebox_override("panel", GufengTheme.compact_chat_header())
 	vb.add_child(head_panel)
 	var head := HBoxContainer.new()
 	head.add_theme_constant_override("separation", 8)
@@ -446,7 +583,7 @@ func _build_chat() -> void:
 	_chat_avatar.texture = _tex
 	_chat_avatar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var avatar_mat := ShaderMaterial.new()
-	avatar_mat.shader = _circle_mask_shader()
+	avatar_mat.shader = GufengTheme.circle_mask_shader()
 	avatar_mat.set_shader_parameter("bg_color", Color(GufengTheme.PANEL_SOFT, 0.96))
 	avatar_mat.set_shader_parameter("ring_color", Color(GufengTheme.ACCENT, 0.80))
 	avatar_mat.set_shader_parameter("ring_width", 0.05)
@@ -457,12 +594,14 @@ func _build_chat() -> void:
 	who.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	who.add_theme_constant_override("separation", 0)
 	var title := Label.new()
-	title.text = "Azure · 聊天"
-	title.add_theme_font_size_override("font_size", 14)
+	title.text = assistant_name + " · 聊天"
+	title.add_theme_font_override("font", GufengTheme.display_font())
+	title.add_theme_font_size_override("font_size", 16)
 	title.add_theme_color_override("font_color", GufengTheme.INK)
 	who.add_child(title)
+	_chat_title = title
 	_chat_sub = Label.new()
-	_chat_sub.text = "● 在线 · 雾蓝"
+	_chat_sub.text = "● 在线 · " + assistant_tagline.get_slice(" · ", 2)
 	_chat_sub.add_theme_font_size_override("font_size", 9)
 	_chat_sub.add_theme_color_override("font_color", Color(GufengTheme.ACCENT, 0.82))
 	who.add_child(_chat_sub)
@@ -544,7 +683,7 @@ func _build_chat() -> void:
 	row.add_theme_constant_override("separation", 5)
 	dock.add_child(row)
 	_chat_input = LineEdit.new()
-	_chat_input.placeholder_text = "和 Azure 说点什么…"
+	_chat_input.placeholder_text = "和 %s 说点什么…" % assistant_name
 	_chat_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_chat_input.custom_minimum_size = Vector2(0, 32)
 	_chat_input.add_theme_font_size_override("font_size", 10)
@@ -557,10 +696,22 @@ func _build_chat() -> void:
 	_chat_send.pressed.connect(_submit_chat)
 	row.add_child(_chat_send)
 
+## 初始化「航次手账」的三套色调：纸底取助手主色的极浅混合，印章 / 今天 / 好感尺取强调色。
+## Azure 青蓝、Bordeaux 暗金、Snowink 雨青——同一套手账版式，三种对应的纸感。
+func _init_journal_tone() -> void:
+	_journal_accent = assistant_accent
+	_journal_wash = Color(GufengTheme.PAPER.lerp(assistant_color, 0.10), 0.92)
+
+## 构建「资料与日程」面板：资料箱说明、文件列表、日程区容器、状态行，
+## 以及刷新 / 开始处理 / 收起和自动排班 / 归档 / 清理留档 / 复盘等操作按钮。
 func _build_files() -> void:
 	_files = PanelContainer.new()
 	_files.name = "FilesPanel"
-	_files.add_theme_stylebox_override("panel", GufengTheme.panel(9))
+	# 左侧一条 4px 的「手账书脊」用当前助手的强调色，三种色调一眼可分。
+	var shell: StyleBoxFlat = GufengTheme.compact_panel(8).duplicate()
+	shell.border_width_left = 4
+	shell.border_color = Color(_journal_accent, 0.52)
+	_files.add_theme_stylebox_override("panel", shell)
 	_files.mouse_filter = Control.MOUSE_FILTER_STOP
 	_files.visible = false
 	add_child(_files)
@@ -570,11 +721,13 @@ func _build_files() -> void:
 	_files.add_child(vb)
 
 	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 6)
 	vb.add_child(head)
 	var title := Label.new()
-	title.text = "Azure · 资料与日程"
+	title.text = assistant_name + " · 航次手账"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.add_theme_font_size_override("font_size", 13)
+	title.add_theme_font_override("font", GufengTheme.display_font())
+	title.add_theme_font_size_override("font_size", 15)
 	title.add_theme_color_override("font_color", GufengTheme.INK)
 	head.add_child(title)
 	var close := Button.new()
@@ -585,8 +738,72 @@ func _build_files() -> void:
 	head.add_child(close)
 	_files_close = close
 
+	# —— 今日摘要（手账封面）：日期印章 + 今天几项 / 下一件 + 一条好感纸尺 ——
+	var cover := PanelContainer.new()
+	cover.add_theme_stylebox_override("panel", GufengTheme.paper_slip(_journal_wash, 5))
+	vb.add_child(cover)
+	_files_cover = cover
+	var cover_row := HBoxContainer.new()
+	cover_row.add_theme_constant_override("separation", 8)
+	cover.add_child(cover_row)
+	_files_today_num = Label.new()
+	_files_today_num.text = "--"
+	_files_today_num.custom_minimum_size = Vector2(32, 30)
+	_files_today_num.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_files_today_num.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_files_today_num.add_theme_font_override("font", GufengTheme.display_font())
+	_files_today_num.add_theme_font_size_override("font_size", 18)
+	_files_today_num.add_theme_stylebox_override("normal", GufengTheme.seal_badge(_journal_accent))
+	_files_today_num.add_theme_color_override("font_color", GufengTheme.ON_ACCENT)
+	_files_today_num.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cover_row.add_child(_files_today_num)
+	var cover_text := VBoxContainer.new()
+	cover_text.add_theme_constant_override("separation", 0)
+	cover_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cover_row.add_child(cover_text)
+	_files_today_title = Label.new()
+	_files_today_title.text = "今天"
+	_files_today_title.add_theme_font_size_override("font_size", 9)
+	_files_today_title.add_theme_color_override("font_color", GufengTheme.INK)
+	cover_text.add_child(_files_today_title)
+	# 第二行：今天几项 / 下一件 + 一条很细的好感纸尺（不额外占一行）。
+	var sub_row := HBoxContainer.new()
+	sub_row.add_theme_constant_override("separation", 4)
+	cover_text.add_child(sub_row)
+	_files_today_sub = Label.new()
+	_files_today_sub.text = "正在整理日程…"
+	_files_today_sub.clip_text = true
+	_files_today_sub.max_lines_visible = 1
+	_files_today_sub.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_files_today_sub.add_theme_font_size_override("font_size", 8)
+	_files_today_sub.add_theme_color_override("font_color", Color(GufengTheme.INK_SOFT, 0.9))
+	sub_row.add_child(_files_today_sub)
+	_files_affinity_bar = ProgressBar.new()
+	_files_affinity_bar.min_value = 0
+	_files_affinity_bar.max_value = 100
+	_files_affinity_bar.value = 0
+	_files_affinity_bar.show_percentage = false
+	_files_affinity_bar.custom_minimum_size = Vector2(34, 3)
+	_files_affinity_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_files_affinity_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var bar_bg := StyleBoxFlat.new()
+	bar_bg.bg_color = Color(GufengTheme.INK, 0.08)
+	bar_bg.set_corner_radius_all(2)
+	var bar_fg := StyleBoxFlat.new()
+	bar_fg.bg_color = Color(_journal_accent, 0.85)
+	bar_fg.set_corner_radius_all(2)
+	_files_affinity_bar.add_theme_stylebox_override("background", bar_bg)
+	_files_affinity_bar.add_theme_stylebox_override("fill", bar_fg)
+	sub_row.add_child(_files_affinity_bar)
+	_files_affinity_text = Label.new()
+	_files_affinity_text.text = "--"
+	_files_affinity_text.add_theme_font_size_override("font_size", 8)
+	_files_affinity_text.add_theme_color_override("font_color", Color(GufengTheme.INK_SOFT, 0.85))
+	_files_affinity_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sub_row.add_child(_files_affinity_text)
+
 	_files_folder = Label.new()
-	_files_folder.text = "资料箱：assistant_files/inbox"
+	_files_folder.text = "资料箱 · assistant_files/inbox"
 	_files_folder.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	# 自适应宽度，但保底 140：Label 的 autowrap 在 min 宽为 0 时会按 1px 排版（几百行高），
 	# 反而把面板撑到几千像素、按钮全被挤出窗口；140 又能容纳窄窗口。
@@ -594,10 +811,12 @@ func _build_files() -> void:
 	_files_folder.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_files_folder.add_theme_font_size_override("font_size", 10)
 	_files_folder.add_theme_color_override("font_color", GufengTheme.INK_SOFT)
+	_files_folder.add_theme_stylebox_override("normal",
+		GufengTheme.ledger_rule(Color(_journal_accent, 0.24)))
 	vb.add_child(_files_folder)
 
 	var hint := Label.new()
-	hint.text = "把图片 / PDF / 文档放进资料箱，点「开始处理」；OCR 会按行列还原课程表，Azure 再整理成日程。"
+	hint.text = "把图片 / PDF / 文档放进资料箱，点「开始处理」；OCR 会按行列还原课程表，%s 再整理成日程。" % assistant_name
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hint.custom_minimum_size = Vector2(140, 0)
 	hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -618,8 +837,11 @@ func _build_files() -> void:
 
 	var fh := Label.new()
 	fh.text = "资料文件"
+	fh.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	fh.add_theme_font_size_override("font_size", 11)
 	fh.add_theme_color_override("font_color", GufengTheme.INK)
+	fh.add_theme_stylebox_override("normal",
+		GufengTheme.ledger_rule(Color(_journal_accent, 0.40)))
 	log.add_child(fh)
 	_files_rows = VBoxContainer.new()
 	_files_rows.add_theme_constant_override("separation", 3)
@@ -628,8 +850,11 @@ func _build_files() -> void:
 	_rule(log)
 	var sh := Label.new()
 	sh.text = "日程"
+	sh.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sh.add_theme_font_size_override("font_size", 11)
 	sh.add_theme_color_override("font_color", GufengTheme.INK)
+	sh.add_theme_stylebox_override("normal",
+		GufengTheme.ledger_rule(Color(_journal_accent, 0.40)))
 	log.add_child(sh)
 	_schedule_rows = VBoxContainer.new()
 	_schedule_rows.add_theme_constant_override("separation", 3)
@@ -708,6 +933,7 @@ func _build_files() -> void:
 	_files_review.pressed.connect(func(): files_review_requested.emit())
 	_files_actions.add_child(_files_review)
 
+## 构建两张浮动卡片：右上角的事务提醒卡（由 show_reminder 驱动）与课表格子的悬停详情卡。
 func _build_cards() -> void:
 	# 事务提醒卡：到点时由 PetShell 调 show_reminder()；压在聊天 / 资料面板之上，12 秒后自动消失。
 	_reminder = PanelContainer.new()
@@ -722,7 +948,7 @@ func _build_cards() -> void:
 	var head := Label.new()
 	head.text = "事务提醒"
 	head.add_theme_font_size_override("font_size", 9)
-	head.add_theme_color_override("font_color", GufengTheme.ACCENT)
+	head.add_theme_color_override("font_color", _journal_accent)
 	head.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	rv.add_child(head)
 	_reminder_label = Label.new()
@@ -749,15 +975,20 @@ func _build_cards() -> void:
 	_hover_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hover_card.add_child(_hover_label)
 
+## 生成浮动卡片样式：随主题明暗的底色、强调色细边、圆角与淡阴影。
 func _card_style() -> StyleBoxFlat:
-	var sb := GufengTheme.slip(GufengTheme.PAPER_WARM, 9)
-	sb.border_color = GufengTheme.ACCENT
+	# 用随主题明暗的 PANEL_BG，而不是永远浅色的 PAPER_WARM：
+	# 深色主题下 INK 是浅色，浅底卡片会把悬停字整块吃掉（v5.0.0 修复）。
+	var sb := GufengTheme.slip(GufengTheme.PANEL_BG, 9)
+	sb.border_color = _journal_accent
 	sb.set_border_width_all(1)
 	sb.set_corner_radius_all(10)
 	sb.shadow_color = Color(0, 0, 0, 0.12)
 	sb.shadow_size = 6
 	return sb
 
+## 显示事务提醒卡：空文本直接忽略，宽度按窗口收窄并置顶到最上层，
+## 到 secs 秒（至少 2 秒）后由 _process 自动隐藏；PetShell 在定时事务到点时调用。
 func show_reminder(text: String, secs := 12.0) -> void:
 	if _reminder == null or _reminder_label == null:
 		return
@@ -774,6 +1005,8 @@ func show_reminder(text: String, secs := 12.0) -> void:
 	move_child(_reminder, get_child_count() - 1)
 	_reminder_until = Time.get_ticks_msec() + int(maxf(2.0, secs) * 1000.0)
 
+## 在 anchor 旁弹出悬停详情卡：把日程字典拼成标题 / 时间 / 分级 / 理由 / 教师 / 地点 / 备注；
+## 放不下时翻到左侧并夹在窗口内，anchor 或标题为空则直接返回。
 func _show_hover_card(anchor: Control, d: Dictionary) -> void:
 	if _hover_card == null or _hover_label == null or anchor == null:
 		return
@@ -788,7 +1021,7 @@ func _show_hover_card(anchor: Control, d: Dictionary) -> void:
 	if grade != "":
 		lines.append("分级：%s" % grade)
 	if str(d.get("owner", "")) == "azure" and str(d.get("plan_group", "")) != "":
-		lines.append("这是 Azure 自己排的复习；整组可以随时取消，不影响你的课程与约定。")
+		lines.append("这是 %s 自己排的复习；整组可以随时取消，不影响你的课程与约定。" % assistant_name)
 	var reason := _reason_text(d)
 	if reason != "":
 		lines.append("排班理由：%s" % reason)
@@ -819,10 +1052,13 @@ func _show_hover_card(anchor: Control, d: Dictionary) -> void:
 	_hover_card.size = card
 	move_child(_hover_card, get_child_count() - 1)
 
+## 隐藏悬停详情卡；卡片尚未构建时为空操作。
 func _hide_hover_card() -> void:
 	if _hover_card != null:
 		_hover_card.visible = false
 
+## 发送聊天输入：去掉首尾空白，空文本或发送按钮禁用时忽略；
+## 否则清空输入框、把用户消息追加到面板并发出 chat_submitted 交给 PetShell。
 func _submit_chat() -> void:
 	var text := _chat_input.text.strip_edges()
 	if text == "" or _chat_send.disabled:
@@ -833,49 +1069,29 @@ func _submit_chat() -> void:
 
 # ================= 尺寸 / 窗口 / 布局 =================
 
+## 返回头像宽度：圆形头像必须用正方形容器，所以宽度直接等于当前 pet_height。
 func _pet_width() -> float:
 	# v4.2.7：圆形头像必须用正方形容器（否则 UV 圆会变成椭圆）。
 	return float(pet_height)
 
-## 圆形遮罩着色器：圆外丢弃，透明背景补纸色圆底，边缘一圈淡墨描边。
-## 贴图仍按 `STRETCH_KEEP_ASPECT_CENTERED` 保持比例，只裁掉圆的四角（不是拉伸变形）。
-static func _circle_mask_shader() -> Shader:
-	var sh := Shader.new()
-	sh.code = """
-shader_type canvas_item;
-uniform vec4 bg_color : source_color = vec4(0.96, 0.94, 0.88, 0.96);
-uniform vec4 ring_color : source_color = vec4(0.18, 0.42, 0.38, 0.85);
-uniform float ring_width = 0.027;
+## 圆形遮罩现在由 `GufengTheme.circle_mask_shader()` 统一提供（桌宠 / 选择页共用）。
 
-void fragment() {
-    vec2 d = UV - vec2(0.5);
-    float r = length(d);
-    if (r > 0.5) {
-        discard;
-    }
-    vec4 tex = texture(TEXTURE, UV);
-    // 透明处补圆底，角色边缘的半透明像素仍与原图混合。
-    vec4 col = mix(bg_color, tex, tex.a);
-    if (r > 0.5 - ring_width) {
-        col = ring_color;
-    }
-    COLOR = col;
-}
-"""
-	return sh
-
+## 计算桌宠态窗口尺寸：头像宽度加左右留白，并保证至少 240×280。
 func _base_size() -> Vector2i:
 	var pw := _pet_width()
 	return Vector2i(maxi(240, int(round(pw)) + 32), maxi(280, pet_height + 110))
 
+## 计算聊天面板展开时的窗口尺寸：在头像宽度之外再留出面板与边距。
 func _chat_size() -> Vector2i:
 	var pw := _pet_width()
 	return Vector2i(maxi(450, int(round(pw)) + 280), maxi(470, pet_height + 120))
 
+## 计算「资料与日程」面板展开时的窗口尺寸（至少 544×520）。
 func _files_size() -> Vector2i:
 	# 资料 / 日程单独用紧凑窗口（不再为了并排宠物撑到 700 宽）；关闭后宠物回来。
 	return Vector2i(maxi(544, int(FILES_W) + 64), maxi(520, pet_height + 150))
 
+## 计算头像在给定窗口尺寸内的矩形：平时居中，聊天 / 资料面板打开时靠右，竖直方向贴底。
 func _pet_rect_for(win: Vector2i) -> Rect2:
 	var pw := _pet_width()
 	var x := (float(win.x) - pw) * 0.5
@@ -884,6 +1100,8 @@ func _pet_rect_for(win: Vector2i) -> Rect2:
 	var y := float(win.y) - float(pet_height) - MARGIN
 	return Rect2(Vector2(x, y), Vector2(pw, float(pet_height)))
 
+## 改变窗口尺寸；keep_pet_anchor 为真时保持头像右下角不动，
+## 再把窗口夹回可用屏幕区域并延迟重排布局（headless 下直接返回）。
 func _apply_window_size(target: Vector2i, keep_pet_anchor := true) -> void:
 	if DisplayServer.get_name() == "headless":
 		return
@@ -902,6 +1120,7 @@ func _apply_window_size(target: Vector2i, keep_pet_anchor := true) -> void:
 	DisplayServer.window_set_position(pos)
 	call_deferred("_layout")
 
+## 把窗口位置夹进当前屏幕可用区域；win_size 为零时取当前窗口尺寸，返回夹紧后的坐标。
 func _clamp_window_pos(pos: Vector2i, win_size := Vector2i.ZERO) -> Vector2i:
 	var s := win_size if win_size.x > 0 else DisplayServer.window_get_size()
 	var scr := DisplayServer.screen_get_usable_rect(DisplayServer.window_get_current_screen())
@@ -909,6 +1128,8 @@ func _clamp_window_pos(pos: Vector2i, win_size := Vector2i.ZERO) -> Vector2i:
 	var max_y := scr.position.y + maxi(0, scr.size.y - s.y)
 	return Vector2i(clampi(pos.x, scr.position.x, max_x), clampi(pos.y, scr.position.y, max_y))
 
+## 重排全部子控件：头像矩形、气泡、聊天 / 资料面板宽度，以及窄窗口下隐藏头像与副标题、
+## 缩小按钮、折叠按钮列数等自适应处理，最后请求重绘。
 func _layout() -> void:
 	if _tex == null:
 		return
@@ -929,11 +1150,14 @@ func _layout() -> void:
 		_chat.size = Vector2(cw, maxf(80.0, s.y - MARGIN * 2.0))
 		_chat.visible = _chat_open
 		# v4.4.0：窄窗优先保住输入与发送；头像 / 副标题 / “思考”两个字让位。
-		var tight := cw < 210.0
+		var tight := cw < 250.0
 		if _chat_avatar != null:
-			_chat_avatar.visible = cw >= 168.0
+			_chat_avatar.visible = cw >= 230.0
 		if _chat_sub != null:
-			_chat_sub.visible = cw >= 196.0
+			_chat_sub.visible = cw >= 230.0
+		if _chat_title != null:
+			_chat_title.add_theme_font_size_override("font_size",
+				12 if cw < 210.0 else (14 if cw < 260.0 else 16))
 		if _prebuilt_check != null:
 			_prebuilt_check.text = "" if tight else "预制音"
 			_prebuilt_check.add_theme_font_size_override("font_size", 9 if tight else 10)
@@ -944,6 +1168,10 @@ func _layout() -> void:
 			b.add_theme_font_size_override("font_size", 9 if tight else 10)
 		if _chat_send != null:
 			_chat_send.custom_minimum_size = Vector2(44 if tight else 50, 32)
+		if _chat_input != null:
+			# 窄窗不把助手名塞进输入框：占位提示的文字宽度会撑高整块面板的最小宽度。
+			_chat_input.placeholder_text = ("说点什么…" if cw < 260.0
+				else "和 %s 说点什么…" % assistant_name)
 		if _chat_log != null:
 			_chat_log.custom_minimum_size = Vector2(maxf(120.0, cw - 34.0), 0)
 	if _files != null:
@@ -954,7 +1182,9 @@ func _layout() -> void:
 			_files_actions.columns = 4 if fw >= 360.0 else 2
 		if _files_bottom != null:
 			_files_bottom.columns = 3 if fw >= 260.0 else 2
-		# 极窄 / 矮的窗口里先让位给日程与底部按钮，操作提示不再占高度。
+		# 极窄 / 矮的窗口里先让位给日程与底部按钮：手账封面与操作提示不占高度。
+		if _files_cover != null:
+			_files_cover.visible = s.y >= 360.0
 		if _files_help != null:
 			_files_help.visible = s.y >= 360.0
 		_files.position = Vector2(MARGIN, MARGIN)
@@ -971,6 +1201,8 @@ func _layout() -> void:
 			_pet_anchor.visible = not ((_files_open or _chat_open) and s.x < need)
 	queue_redraw()
 
+## 修改头像高度（夹在 96~360）：保持头像右下角不动地调整窗口尺寸与位置并保存位置。
+## 右键菜单选择尺寸预设时调用。
 func set_pet_height(h: int) -> void:
 	var nh := clampi(h, 96, 360)
 	if nh == pet_height:
@@ -990,10 +1222,13 @@ func set_pet_height(h: int) -> void:
 	call_deferred("_layout")
 	save_position()
 
+## 选择尺寸预设的回调：应用新高度后发出 size_selected，交给 PetShell 写回配置。
 func _on_size_pick(h: int) -> void:
 	set_pet_height(h)
 	size_selected.emit(pet_height)
 
+## 打开聊天面板：先收起资料面板与菜单，切到聊天窗口尺寸、聚焦输入框并发出 chat_opened；
+## 已打开时直接返回。
 func open_chat() -> void:
 	if _chat_open:
 		return
@@ -1009,6 +1244,7 @@ func open_chat() -> void:
 	_chat_input.grab_focus()
 	chat_opened.emit()
 
+## 关闭聊天面板：恢复桌宠窗口尺寸并发出 chat_closed；未打开时直接返回。
 func close_chat() -> void:
 	if not _chat_open:
 		return
@@ -1018,11 +1254,14 @@ func close_chat() -> void:
 	_layout()
 	chat_closed.emit()
 
+## 返回聊天面板当前是否展开。
 func is_chat_open() -> bool:
 	return _chat_open
 
 # ================= 资料与日程 =================
 
+## 打开资料与日程面板：先关掉聊天、收起菜单，重置为当前月 / 当前周后切换窗口尺寸，
+## 重新渲染日程并发出 files_opened；已打开时直接返回。
 func open_files() -> void:
 	if _files_open:
 		return
@@ -1042,6 +1281,7 @@ func open_files() -> void:
 	_files.visible = true
 	files_opened.emit()
 
+## 关闭资料与日程面板：隐藏悬停卡、恢复桌宠窗口尺寸并发出 files_closed；未打开时直接返回。
 func close_files() -> void:
 	if not _files_open:
 		return
@@ -1052,9 +1292,12 @@ func close_files() -> void:
 	_layout()
 	files_closed.emit()
 
+## 返回资料与日程面板当前是否展开。
 func is_files_open() -> bool:
 	return _files_open
 
+## 未处理按键回调：收到 ui_cancel（Esc）时按资料面板 → 聊天面板 → 菜单的顺序关闭，
+## 并标记事件已处理；其余按键不拦截。
 func _unhandled_key_input(event: InputEvent) -> void:
 	# Esc 也能收起面板：鼠标点不到右上角 / 底部按钮时还有键盘出口。
 	if event != null and event.is_action_pressed("ui_cancel"):
@@ -1068,6 +1311,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			close_menu()
 			get_viewport().set_input_as_handled()
 
+## 刷新资料箱信息：更新文件夹文案并重建文件列表（名称加可选错误信息），
+## 空列表显示占位提示；PetShell 拉取资料目录后调用。
 func set_files_info(folder: String, files: Array) -> void:
 	if _files_folder != null:
 		_files_folder.text = "资料箱：" + str(folder)
@@ -1101,6 +1346,7 @@ func set_files_info(folder: String, files: Array) -> void:
 		row.add_child(lbl)
 		_files_rows.add_child(row)
 
+## 接收日程数组：过滤非字典项与空标题后缓存到 _schedule_items，并立即重绘日程视图。
 func set_schedule_items(items: Array) -> void:
 	_schedule_items = []
 	for it in items:
@@ -1132,6 +1378,8 @@ func show_week_for_date(date: String) -> void:
 	_render_schedule()
 	call_deferred("_reset_schedule_scroll")
 
+## 重建日程区：清掉旧视图与悬停卡，把条目按「有星期且有起始节」分成课程与普通日程，
+## 再按当前视图分派到月历或周表；无条目时显示占位提示。
 func _render_schedule() -> void:
 	if _schedule_rows == null:
 		return
@@ -1148,6 +1396,7 @@ func _render_schedule() -> void:
 	_week_title = null
 	if _schedule_items.is_empty():
 		_schedule_rows.add_child(_files_hint("（还没有整理出日程）"))
+		_update_day_cover([], [])
 		return
 	var courses: Array = []
 	var plain: Array = []
@@ -1162,22 +1411,68 @@ func _render_schedule() -> void:
 		_render_week(courses, plain)
 	else:
 		_render_month(courses, plain)
+	_update_day_cover(courses, plain)
+
+## 刷新手账封面：今日日期印章 + 今天几项 / 下一件；数据只从已收到的日程派生。
+func _update_day_cover(courses: Array, plain: Array) -> void:
+	if _files_today_num == null:
+		return
+	var today := _today_key()
+	var unix := _date_unix(today)
+	if unix <= 0:
+		unix = int(Time.get_unix_time_from_system())
+	var dd := Time.get_datetime_dict_from_unix_time(unix)
+	_files_today_num.text = str(int(dd.get("day", 0)))
+	var wd: String = ["一", "二", "三", "四", "五", "六", "日"][clampi(_weekday_index(unix), 0, 6)]
+	_files_today_title.text = "%d月%d日 · 周%s" % [
+		int(dd.get("month", 0)), int(dd.get("day", 0)), wd]
+	var items := _day_items(today, courses, plain)
+	if items.is_empty():
+		_files_today_sub.text = "今天没有安排，留一点空给自己"
+		return
+	var now_min := _now_minutes()
+	var next_text := ""
+	for it in items:
+		var d: Dictionary = it
+		var m := _item_start_minutes(d)
+		if m >= now_min:
+			next_text = " · 下一件 %s %s" % [_item_clock(d),
+				str(d.get("title", "")).strip_edges()]
+			break
+	_files_today_sub.text = "今日 %d 项%s" % [items.size(), next_text]
+
+## 当前本地时间的分钟数（0~1439），用于「下一件」判断。
+func _now_minutes() -> int:
+	var t := Time.get_time_dict_from_system()
+	return int(t.get("hour", 0)) * 60 + int(t.get("minute", 0))
+
+## 回填好感（0~1）：手账封面上的细纸尺与文字；未知时保持「好感 --」。
+func set_affinity(value: float) -> void:
+	_affinity = clampf(value, 0.0, 1.0)
+	if _files_affinity_bar != null:
+		_files_affinity_bar.value = round(_affinity * 100.0)
+	if _files_affinity_text != null:
+		_files_affinity_text.text = str(int(round(_affinity * 100.0)))
 
 # ================= 日期工具 =================
 
+## 把 "YYYY-MM-DD" 转成当天 00:00 的 Unix 时间戳；不足 10 位返回 0。
 func _date_unix(date: String) -> int:
 	var ds := str(date).strip_edges()
 	if ds.length() < 10:
 		return 0
 	return int(Time.get_unix_time_from_datetime_string(ds.substr(0, 10) + "T00:00:00"))
 
+## 返回系统当天的 "YYYY-MM-DD" 字符串。
 func _today_key() -> String:
 	return Time.get_date_string_from_system()
 
+## 返回给定时间戳是本周第几天（0 = 周一，6 = 周日）。
 func _weekday_index(unix: int) -> int:
 	var dd := Time.get_datetime_dict_from_unix_time(int(unix))
 	return (int(dd.get("weekday", 0)) + 6) % 7
 
+## 取条目所属日期：优先 date 字段，其次 start_ts；都没有返回空串。
 func _item_date_key(d: Dictionary) -> String:
 	"""条目所属日期：优先库里的 date，其次 start_ts；没有日期返回空串。"""
 	var date := str(d.get("date", "")).strip_edges()
@@ -1188,11 +1483,13 @@ func _item_date_key(d: Dictionary) -> String:
 		return Time.get_date_string_from_unix_time(int(ts))
 	return ""
 
+## 返回月历当前月份 "YYYY-MM"；未设置时用今天所在月份。
 func _month_key() -> String:
 	if _calendar_month.length() >= 7:
 		return _calendar_month.substr(0, 7)
 	return _today_key().substr(0, 7)
 
+## 返回周视图起点的周一日期 "YYYY-MM-DD"；未设置时由今天回推到本周一。
 func _week_start_key() -> String:
 	if _week_start.length() >= 10:
 		return _week_start.substr(0, 10)
@@ -1202,6 +1499,7 @@ func _week_start_key() -> String:
 		return today
 	return Time.get_date_string_from_unix_time(unix - _weekday_index(unix) * 86400)
 
+## 判断某日期是否落在当前选中的那一周内（周一为起点）。
 func _week_contains_date(date: String) -> bool:
 	var d := _date_unix(date)
 	var ws := _date_unix(_week_start_key())
@@ -1217,6 +1515,8 @@ func _current_week_contains(date: String) -> bool:
 	var d := _date_unix(date)
 	return d > 0 and d >= ws and d < ws + 7 * 86400
 
+## 判断条目是否属于当前选中周：有日期按日期判断；
+## 只有星期没有日期的条目只在当前周显示。
 func _item_in_week(d: Dictionary) -> bool:
 	var key := _item_date_key(d)
 	if key != "":
@@ -1224,6 +1524,7 @@ func _item_in_week(d: Dictionary) -> bool:
 	# 只有星期 / 没有日期的条目不再每周重复，先只在当前周显示。
 	return _weekday_from_item(d) >= 0 and _week_contains_date(_today_key())
 
+## 判断课程是否属于当前选中周：有日期按日期判断，无日期的旧条目只在当前周显示。
 func _course_in_week(d: Dictionary) -> bool:
 	"""基底课表只显示它所属的那一周；没有日期的旧条目先只在本周显示。"""
 	var key := _item_date_key(d)
@@ -1231,16 +1532,20 @@ func _course_in_week(d: Dictionary) -> bool:
 		return _week_contains_date(key)
 	return _weekday_from_item(d) >= 0 and _week_contains_date(_today_key())
 
+## 判断条目是否为课程：kind 为 course、带 period，或 period_start 不小于 1。
 func _is_course(d: Dictionary) -> bool:
 	return str(d.get("kind", "")) == "course" or str(d.get("period", "")) != "" \
 		or int(d.get("period_start", 0)) >= 1
 
+## 由起始节次查标准开始时间（分钟）；节次越界返回 -1。
 func _period_minutes(d: Dictionary) -> int:
 	var p := int(d.get("period_start", 0))
 	if p >= 1 and p <= PERIOD_START_MIN.size():
 		return int(PERIOD_START_MIN[p - 1])
 	return -1
 
+## 取条目的 "HH:MM"：优先 start_time，其次起始节标准时间，最后从 when_text 解析；
+## 都取不到返回空串。
 func _item_clock(d: Dictionary) -> String:
 	var t := str(d.get("start_time", "")).strip_edges()
 	if t != "":
@@ -1252,6 +1557,8 @@ func _item_clock(d: Dictionary) -> String:
 		return ""
 	return "%02d:%02d" % [int(m / 60.0), m % 60]
 
+## 返回条目排序用的开始分钟：优先 start_time / when_text，其次节次；
+## 都没有时返回很大的值排到末尾。
 func _item_sort_minutes(d: Dictionary) -> int:
 	var m := _item_start_minutes(d)
 	if m >= 0:
@@ -1259,13 +1566,16 @@ func _item_sort_minutes(d: Dictionary) -> int:
 	m = _period_minutes(d)
 	return m if m >= 0 else 1 << 30
 
+## 供 sort_custom 使用的比较函数：按开始分钟升序。
 func _sort_schedule_items(a: Dictionary, b: Dictionary) -> bool:
 	return _item_sort_minutes(a) < _item_sort_minutes(b)
 
+## 把时间戳格式化为「M月D日」。
 func _month_day(unix: int) -> String:
 	var dd := Time.get_datetime_dict_from_unix_time(int(unix))
 	return "%d月%d日" % [int(dd.get("month", 0)), int(dd.get("day", 0))]
 
+## 把 "YYYY-MM-DD" 格式化为「M月D日 周X」；不足 10 位原样返回。
 func _friendly_date(date: String) -> String:
 	if date.length() < 10:
 		return date
@@ -1275,18 +1585,26 @@ func _friendly_date(date: String) -> String:
 
 # ================= 月历 =================
 
+## 绘制月历视图：月份翻页栏、星期表头、42 个日格（今天高亮），
+## 再列出本月日程与待安排清单。
 func _render_month(courses: Array, plain: Array) -> void:
 	var month := _month_key()
+	# 翻页栏装进一张纸签：像手账页顶的月份贴条。
+	var bar_wrap := PanelContainer.new()
+	bar_wrap.add_theme_stylebox_override("panel",
+		GufengTheme.paper_slip(Color(_journal_wash, 0.78), 4))
+	_schedule_rows.add_child(bar_wrap)
 	var bar := HBoxContainer.new()
 	bar.add_theme_constant_override("separation", 3)
-	_schedule_rows.add_child(bar)
+	bar_wrap.add_child(bar)
 	bar.add_child(_nav_button("‹‹", func(): _shift_month(-12)))
 	bar.add_child(_nav_button("‹", func(): _shift_month(-1)))
 	var title := Label.new()
 	title.text = "%s 年 %s 月" % [month.substr(0, 4), month.substr(5, 2)]
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 11)
+	title.add_theme_font_override("font", GufengTheme.display_font())
+	title.add_theme_font_size_override("font_size", 12)
 	title.add_theme_color_override("font_color", GufengTheme.INK)
 	title.custom_minimum_size = Vector2(90, 0)
 	bar.add_child(title)
@@ -1303,15 +1621,23 @@ func _render_month(courses: Array, plain: Array) -> void:
 	heads.columns = 7
 	heads.add_theme_constant_override("h_separation", 2)
 	heads.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	for name in ["一", "二", "三", "四", "五", "六", "日"]:
+	var names := ["一", "二", "三", "四", "五", "六", "日"]
+	for i in range(7):
 		var lbl := Label.new()
-		lbl.text = "周" + name
+		lbl.text = "周" + names[i]
 		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		lbl.add_theme_font_size_override("font_size", 9)
-		lbl.add_theme_color_override("font_color", GufengTheme.INK_SOFT)
+		# 周末用强调色小字，像潮汐表里单独标出来的一列。
+		lbl.add_theme_color_override("font_color",
+			Color(_journal_accent, 0.90) if i >= 5 else GufengTheme.INK_SOFT)
 		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		heads.add_child(lbl)
 	_schedule_rows.add_child(heads)
+	var head_rule := ColorRect.new()
+	head_rule.color = Color(_journal_accent, 0.32)
+	head_rule.custom_minimum_size = Vector2(0, 1)
+	head_rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_schedule_rows.add_child(head_rule)
 
 	var grid := GridContainer.new()
 	grid.columns = 7
@@ -1343,16 +1669,19 @@ func _render_month(courses: Array, plain: Array) -> void:
 	if month_items.is_empty() and undated.is_empty() and courses.is_empty():
 		_schedule_rows.add_child(_files_hint("本月还没有日程；点日期打开那一周。"))
 
+## 构建月历中的一个日格：底色随是否本月、今天加粗描边，最多显示两行条目（约定优先于课程），
+## 超出显示「+N」，并挂上悬停、移出与点击进入周视图的事件。
 func _calendar_cell(date: String, entries: Array, in_month: bool, is_today: bool) -> PanelContainer:
 	var cell := PanelContainer.new()
-	cell.custom_minimum_size = Vector2(0, 52)
+	cell.custom_minimum_size = Vector2(0, 50)
 	cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	cell.mouse_filter = Control.MOUSE_FILTER_STOP
+	# 手账潮汐格：本月浅纸、非本月淡化；今天用琥珀描边 + 一枚日期小印章。
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(GufengTheme.PANEL_SOFT, 0.92 if in_month else 0.32)
-	sb.border_color = GufengTheme.ACCENT if is_today else Color(GufengTheme.BORDER_SOFT, 0.55)
+	sb.bg_color = Color(GufengTheme.PANEL_SOFT, 0.55 if in_month else 0.18)
+	sb.border_color = Color(_journal_accent, 0.88) if is_today else Color(GufengTheme.BORDER_SOFT, 0.5)
 	sb.set_border_width_all(2 if is_today else 1)
-	sb.set_corner_radius_all(4)
+	sb.set_corner_radius_all(3)
 	sb.content_margin_left = 3
 	sb.content_margin_right = 3
 	sb.content_margin_top = 1
@@ -1361,15 +1690,35 @@ func _calendar_cell(date: String, entries: Array, in_month: bool, is_today: bool
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 0)
 	cell.add_child(vb)
+	# 日期行：普通日子是右对齐小字；今天在右上角盖一枚实心小印章。
+	var num_row := HBoxContainer.new()
+	num_row.add_theme_constant_override("separation", 0)
+	num_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(num_row)
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	num_row.add_child(spacer)
 	var num := Label.new()
 	num.text = str(int(date.substr(8, 2)))
-	num.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	num.add_theme_font_size_override("font_size", 9)
-	num.add_theme_color_override("font_color",
-		GufengTheme.ACCENT if is_today else (GufengTheme.INK if in_month
-			else Color(GufengTheme.INK_SOFT, 0.4)))
+	num.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	num.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	num.custom_minimum_size = Vector2(0 if not is_today else 16, 12)
+	num.add_theme_font_size_override("font_size", 8 if is_today else 9)
+	if is_today:
+		num.add_theme_stylebox_override("normal", GufengTheme.seal_badge(_journal_accent))
+		num.add_theme_color_override("font_color", GufengTheme.ON_ACCENT)
+	else:
+		num.add_theme_color_override("font_color",
+			GufengTheme.INK if in_month else Color(GufengTheme.INK_SOFT, 0.4))
 	num.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vb.add_child(num)
+	num_row.add_child(num)
+	# 日期下的账本细线：把「日」和「这天的条目」分开。
+	var rule := ColorRect.new()
+	rule.color = Color(GufengTheme.INK, 0.10)
+	rule.custom_minimum_size = Vector2(0, 1)
+	rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_child(rule)
 	# 日格只有两行：先显示约定 / 事务，再显示课程（v4.2.6）——
 	# 否则一个满课的工作日里，刚记进日程的会议会被课程挤进「+N」。
 	var ordered: Array = []
@@ -1407,6 +1756,8 @@ func _calendar_cell(date: String, entries: Array, in_month: bool, is_today: bool
 	cell.gui_input.connect(_on_calendar_cell_input.bind(date))
 	return cell
 
+## 收集某天要显示的条目：日期匹配的，或无日期但星期匹配且只在本周显示的；
+## 结果按开始时间排序返回。
 func _day_items(date: String, courses: Array, plain: Array) -> Array:
 	var wd := _weekday_index(_date_unix(date))
 	var out: Array = []
@@ -1425,6 +1776,7 @@ func _day_items(date: String, courses: Array, plain: Array) -> Array:
 	out.sort_custom(_sort_schedule_items)
 	return out
 
+## 从条目里筛出既没有日期也没有星期的「待安排」项，并按开始时间排序返回。
 func _undated_items(items: Array) -> Array:
 	var out: Array = []
 	for d in items:
@@ -1435,6 +1787,7 @@ func _undated_items(items: Array) -> Array:
 	out.sort_custom(_sort_schedule_items)
 	return out
 
+## 月历日格的鼠标输入：左键按下时打开该日所在周，并标记事件已处理。
 func _on_calendar_cell_input(event: InputEvent, date: String) -> void:
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
@@ -1442,6 +1795,7 @@ func _on_calendar_cell_input(event: InputEvent, date: String) -> void:
 			show_week_for_date(date)
 			accept_event()
 
+## 悬停某一天时，把当天条目拼成多行详情，交给 _show_hover_card 在日格旁弹出。
 func _show_day_hover(anchor: Control, date: String, entries: Array) -> void:
 	var lines: Array[String] = []
 	for d in entries:
@@ -1460,12 +1814,14 @@ func _show_day_hover(anchor: Control, date: String, entries: Array) -> void:
 	}
 	_show_hover_card(anchor, info)
 
+## 生成一个紧凑的翻页按钮（26×22），把 cb 连到 pressed 后返回。
 func _nav_button(text: String, cb: Callable) -> Button:
 	var b := _compact_button(text)
 	b.custom_minimum_size = Vector2(26, 22)
 	b.pressed.connect(cb)
 	return b
 
+## 按月翻页 delta 个月（跨年自动进位），切回月历视图重绘并滚回顶部。
 func _shift_month(delta: int) -> void:
 	var month := _month_key()
 	var year := int(month.substr(0, 4))
@@ -1477,6 +1833,7 @@ func _shift_month(delta: int) -> void:
 	_render_schedule()
 	call_deferred("_reset_schedule_scroll")
 
+## 跳到当前这一周：清空月份与周起点的手选状态，切到周视图重绘并滚回顶部。
 func _open_current_week() -> void:
 	_week_start = ""
 	_calendar_month = ""
@@ -1484,6 +1841,7 @@ func _open_current_week() -> void:
 	_render_schedule()
 	call_deferred("_reset_schedule_scroll")
 
+## 按周翻页 delta 周：更新 _week_start 与所属月份后重绘并滚回顶部；日期非法时直接返回。
 func _shift_week(delta: int) -> void:
 	var ws := _week_start_key()
 	var unix := _date_unix(ws)
@@ -1496,6 +1854,8 @@ func _shift_week(delta: int) -> void:
 
 # ================= 周表 =================
 
+## 绘制周视图：只收属于这一周的课程（去重）与定时约定，生成翻周 / 回月历按钮、
+## 本周清单与课表网格；没有内容时显示占位提示。
 func _render_week(courses: Array, plain: Array) -> void:
 	# 基底课表不再每周套同一张：只收日期落在选中周的课程（无日期的旧条目只在当前周显示）。
 	var week_courses: Array = []
@@ -1503,15 +1863,21 @@ func _render_week(courses: Array, plain: Array) -> void:
 		if _course_in_week(c):
 			week_courses.append(c)
 	week_courses = _dedupe_courses(week_courses)
+	# 翻周栏同样是一张纸签，和月历页保持一致的手账语汇。
+	var bar_wrap := PanelContainer.new()
+	bar_wrap.add_theme_stylebox_override("panel",
+		GufengTheme.paper_slip(Color(_journal_wash, 0.78), 4))
+	_schedule_rows.add_child(bar_wrap)
 	var bar := HBoxContainer.new()
 	bar.add_theme_constant_override("separation", 3)
-	_schedule_rows.add_child(bar)
+	bar_wrap.add_child(bar)
 	bar.add_child(_nav_button("‹", func(): _shift_week(-1)))
 	var title := Label.new()
 	title.text = _week_title_text()
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 10)
+	title.add_theme_font_override("font", GufengTheme.display_font())
+	title.add_theme_font_size_override("font_size", 11)
 	title.add_theme_color_override("font_color", GufengTheme.INK)
 	title.custom_minimum_size = Vector2(90, 0)
 	bar.add_child(title)
@@ -1545,17 +1911,20 @@ func _render_week(courses: Array, plain: Array) -> void:
 		return
 	_build_timetable(week_courses, timed)
 
+## 返回周标题「M月D日 - M月D日」；起点日期非法时返回「本周」。
 func _week_title_text() -> String:
 	var ws := _date_unix(_week_start_key())
 	if ws <= 0:
 		return "本周"
 	return "%s - %s" % [_month_day(ws), _month_day(ws + 6 * 86400)]
 
+## 切月 / 切周后把资料面板滚回顶部；滚动容器为空时忽略。
 func _reset_schedule_scroll() -> void:
 	"""切月 / 切周后回到顶部：否则用户从月历下半屏点进来，会看不见周标题与表头。"""
 	if _files_scroll != null:
 		_files_scroll.scroll_vertical = 0
 
+## 按「日期 + 星期 + 起始节 + 标题」去重同一周的课程，再按日期、星期、节次排序返回。
 func _dedupe_courses(courses: Array) -> Array:
 	"""同一周的同一门课：按「日期 + 星期 + 起始节 + 标题」去重（不再跨周合并）。"""
 	var map := {}
@@ -1579,6 +1948,8 @@ func _dedupe_courses(courses: Array) -> Array:
 		return int(a.get("period_start", 0)) < int(b.get("period_start", 0)))
 	return out
 
+## 取条目星期（0 = 周一）：优先 weekday 字段，其次由 date 或 start_ts 推算；
+## 取不到返回 -1。
 func _weekday_from_item(d: Dictionary) -> int:
 	"""优先用库里的 weekday；没有就从 date / start_ts 推（0=周一）。"""
 	var wd := int(d.get("weekday", -1))
@@ -1596,6 +1967,7 @@ func _weekday_from_item(d: Dictionary) -> int:
 		return (int(dd2.get("weekday", 0)) + 6) % 7
 	return -1
 
+## 从文本里解析「H:MM」并换算成分钟；解析不到或时分越界返回 -1。
 func _clock_minutes(text: String) -> int:
 	var re := RegEx.new()
 	re.compile("(\\d{1,2})\\s*[:：]\\s*(\\d{2})")
@@ -1608,6 +1980,7 @@ func _clock_minutes(text: String) -> int:
 		return -1
 	return h * 60 + mi
 
+## 取条目的开始分钟：优先 start_time，其次 when_text；「全天」或解析不到返回 -1。
 func _item_start_minutes(d: Dictionary) -> int:
 	var t := _clock_minutes(str(d.get("start_time", "")))
 	if t >= 0:
@@ -1617,6 +1990,7 @@ func _item_start_minutes(d: Dictionary) -> int:
 		return -1
 	return _clock_minutes(when)
 
+## 把开始分钟映射到节次（1~12）：取不晚于该时刻的最后一节，并夹进表格范围。
 func _period_index(minutes: int) -> int:
 	var idx := 1
 	for i in range(PERIOD_START_MIN.size()):
@@ -1624,6 +1998,8 @@ func _period_index(minutes: int) -> int:
 			idx = i + 1
 	return clampi(idx, 1, TABLE_PERIODS)
 
+## 把有星期与明确时刻的约定 / 自动安排转成周表块，附上 _event_wd / _event_p0 / _event_p1；
+## 只接受 planned 与 done，缺星期或时刻时返回空字典。
 func _event_block(d: Dictionary) -> Dictionary:
 	"""有明确时刻的约定 / 自动安排 → 周表块（避免被只画课程的网格漏掉）。
 
@@ -1647,6 +2023,7 @@ func _event_block(d: Dictionary) -> Dictionary:
 	ev["_event_p1"] = maxi(p0, p1)
 	return ev
 
+## 按「星期 + 起始节 + 标题」去掉重复的定时事件，返回保序去重后的数组。
 func _dedupe_events(items: Array) -> Array:
 	var map := {}
 	for it in items:
@@ -1660,6 +2037,7 @@ func _dedupe_events(items: Array) -> Array:
 		out.append(map[k])
 	return out
 
+## 建立「节次 → 开始时间」映射：只收每门课的起始节，已有值不覆盖。
 func _period_time_map(courses: Array) -> Dictionary:
 	"""节次 → 开始时间（只收每门课的起始节；结束节不冒充下一节的开始时间）。"""
 	var out := {}
@@ -1671,6 +2049,8 @@ func _period_time_map(courses: Array) -> Dictionary:
 			out[p] = t0
 	return out
 
+## 在课表网格里放一个课程 / 事件块：按节次范围定位，事件用暖色、课程按标题取色板色；
+## compact 为真时压成格子底部窄条，并统一挂上悬停展开详情。
 func _add_timetable_block(grid: Control, col_w: float, d: Dictionary,
 		wd: int, p0: int, p1: int, is_event: bool, compact := false) -> void:
 	var title := str(d.get("title", "")).strip_edges()
@@ -1693,11 +2073,14 @@ func _add_timetable_block(grid: Control, col_w: float, d: Dictionary,
 	panel.mouse_filter = Control.MOUSE_FILTER_PASS
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = tint
-	sb.border_color = Color(GufengTheme.ACCENT, 0.8) if is_event else Color(tint.r, tint.g, tint.b, 0.85)
+	# 课程块像一张贴着时间轴的纸签；约定用琥珀描边 + 左侧色条，一眼区分。
+	sb.border_color = Color(_journal_accent, 0.82) if is_event else Color(GufengTheme.INK, 0.14)
 	sb.set_border_width_all(1)
 	if is_event:
 		sb.border_width_left = 2 if compact else 3
-	sb.set_corner_radius_all(4)
+	else:
+		sb.border_width_left = 2
+	sb.set_corner_radius_all(3)
 	panel.add_theme_stylebox_override("panel", sb)
 	var lbl := Label.new()
 	lbl.position = Vector2(3, 1)
@@ -1736,6 +2119,8 @@ func _add_timetable_block(grid: Control, col_w: float, d: Dictionary,
 	panel.mouse_exited.connect(_hide_hover_card)
 	grid.add_child(panel)
 
+## 构建周课表：按视口宽度算列宽，画表头与节次列、课程块，
+## 并把同一格里的多个约定合并成「N 项约定」块（与课程同格时改为窄条）。
 func _build_timetable(courses: Array, timed: Array = []) -> void:
 	# 表格宽度跟着视口走：7 天优先全部可见；预留外层纵向滚动条约 14px，
 	# 否则 360px 宽窗口会多出 12px 横向滚动条、右侧星期列被裁掉。
@@ -1750,11 +2135,12 @@ func _build_timetable(courses: Array, timed: Array = []) -> void:
 	if ws_unix > 0:
 		var ed := Time.get_datetime_dict_from_unix_time(ws_unix + 6 * 86400)
 		end_txt = "%02d-%02d" % [int(ed.get("month", 0)), int(ed.get("day", 0))]
-	note.text = "本周课表 · %s ~ %s" % [ws.substr(5), end_txt]
+	note.text = "航海日志 · %s ~ %s" % [ws.substr(5), end_txt]
 	var today_col := -1
 	var today_unix := _date_unix(_today_key())
 	if ws_unix > 0 and today_unix >= ws_unix and today_unix < ws_unix + 7 * 86400:
 		today_col = _weekday_index(today_unix)
+	note.add_theme_font_override("font", GufengTheme.display_font())
 	note.add_theme_font_size_override("font_size", 10)
 	note.add_theme_color_override("font_color", GufengTheme.INK)
 	_schedule_rows.add_child(note)
@@ -1797,7 +2183,7 @@ func _build_timetable(courses: Array, timed: Array = []) -> void:
 		head.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		head.add_theme_font_size_override("font_size", 9 if wd == today_col else 8)
 		head.add_theme_color_override("font_color",
-			GufengTheme.ACCENT if wd == today_col else GufengTheme.INK_SOFT)
+			_journal_accent if wd == today_col else GufengTheme.INK_SOFT)
 		head.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		grid.add_child(head)
 	# —— 左侧节次 / 时间 ——
@@ -1888,6 +2274,7 @@ func _build_timetable(courses: Array, timed: Array = []) -> void:
 		merged["notes"] = "\n".join(lines)
 		_add_timetable_block(grid, col_w, merged, wd, p0, p1, true, compact)
 
+## 在课表上方生成按天分组的清单：每组一个日期小标题，每条日程只占一行。
 func _build_agenda(items: Array, heading := "日程 / 约定") -> void:
 	"""表上方的清单：**按天分组、每条只占一行**。
 
@@ -1902,7 +2289,11 @@ func _build_agenda(items: Array, heading := "日程 / 约定") -> void:
 	if _schedule_agenda == null:
 		_schedule_agenda = wrap
 	_schedule_rows.add_child(wrap)
-	wrap.add_child(_files_hint("%s · %d 项" % [heading, items.size()]))
+	var head := _files_hint("%s · %d 项" % [heading, items.size()])
+	head.add_theme_color_override("font_color", _journal_accent)
+	head.add_theme_stylebox_override("normal",
+		GufengTheme.ledger_rule(Color(_journal_accent, 0.34)))
+	wrap.add_child(head)
 	var last_day := ""
 	for it in items:
 		if not (it is Dictionary):
@@ -1915,6 +2306,7 @@ func _build_agenda(items: Array, heading := "日程 / 约定") -> void:
 				wrap.add_child(_agenda_day_label(_agenda_day_text(d)))
 		wrap.add_child(_agenda_row(d))
 
+## 取清单分组用日期：优先 date，其次 when_text 里的日期，最后 start_ts；都没有返回空串。
 func _agenda_day_key(d: Dictionary) -> String:
 	"""清单分组用的日期：库里 date → when_text 里的日期 → start_ts；都没有 ⇒ 空串（待定）。"""
 	var date := str(d.get("date", "")).strip_edges()
@@ -1928,6 +2320,7 @@ func _agenda_day_key(d: Dictionary) -> String:
 		return Time.get_date_string_from_unix_time(int(ts))
 	return ""
 
+## 从文本里匹配「YYYY-MM-DD / YYYY/MM/DD」并补零成 YYYY-MM-DD；匹配不到返回空串。
 func _date_in_text(text: String) -> String:
 	var re := RegEx.new()
 	re.compile("(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})")
@@ -1936,6 +2329,7 @@ func _date_in_text(text: String) -> String:
 		return ""
 	return "%s-%02d-%02d" % [m.get_string(1), int(m.get_string(2)), int(m.get_string(3))]
 
+## 返回清单分组标题「MM-DD 周X」；无日期返回「待定」，日期非法时退回 MM-DD。
 func _agenda_day_text(d: Dictionary) -> String:
 	var date := _agenda_day_key(d)
 	if date == "":
@@ -1947,15 +2341,20 @@ func _agenda_day_text(d: Dictionary) -> String:
 	return "%02d-%02d 周%s" % [int(dd.get("month", 0)), int(dd.get("day", 0)),
 		["一", "二", "三", "四", "五", "六", "日"][clampi(_weekday_index(unix), 0, 6)]]
 
+## 生成清单里的日期小标签：做成一条可撕的日期贴纸（淡纸底 + 琥珀字）。
 func _agenda_day_label(text: String) -> Label:
 	var lbl := Label.new()
 	lbl.text = text
-	lbl.custom_minimum_size = Vector2(0, 13)
+	lbl.custom_minimum_size = Vector2(0, 15)
 	lbl.add_theme_font_size_override("font_size", 8)
-	lbl.add_theme_color_override("font_color", Color(GufengTheme.INK_SOFT, 0.65))
+	lbl.add_theme_color_override("font_color", Color(_journal_accent, 0.98))
+	lbl.add_theme_stylebox_override("normal",
+		GufengTheme.paper_slip(Color(_journal_wash, 0.72), 2))
 	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return lbl
 
+## 返回清单里的时间文字：优先 start / end_time，其次 when_text 中的时刻；
+## 有日期没时刻显示「全天」，连日期都没有显示「待定」。
 func _agenda_time_text(d: Dictionary) -> String:
 	var start := str(d.get("start_time", "")).strip_edges()
 	var end := str(d.get("end_time", "")).strip_edges()
@@ -1977,18 +2376,22 @@ func _agenda_time_text(d: Dictionary) -> String:
 		text += "-%02d:%s" % [int(second.get_string(1)), second.get_string(2)]
 	return text
 
+## 生成清单标题：可带写入助手与分级前缀，并按状态追加「已完成 / 已取消 / 已结束」后缀。
 func _agenda_title_text(d: Dictionary) -> String:
 	"""清单里的标题：只留一个分级短标签；结束 / 完成 / 取消用后缀，优先级进悬停卡。"""
 	var status := str(d.get("status", "planned")).strip_edges()
 	var grade := str(d.get("grade", "")).strip_edges()
 	var title := str(d.get("title", "")).strip_edges()
 	var prefix := ""
+	var editor := str(d.get("assistant_name", "")).strip_edges()
+	if editor != "":
+		prefix = "[%s] " % editor            # v5.0.2：标明这条日程由哪位助手写入 / 最后更新
 	if str(d.get("owner", "")) == "azure" and str(d.get("plan_group", "")) != "":
-		prefix = "[规划] "
+		prefix += "[规划] "
 	elif status == "planned" and grade != "closed":
 		var tag := _grade_tag(d)
 		if tag != "":
-			prefix = "[%s] " % tag
+			prefix += "[%s] " % tag
 	var suffix := ""
 	if status == "done":
 		suffix = "（已完成）"
@@ -1998,6 +2401,8 @@ func _agenda_title_text(d: Dictionary) -> String:
 		suffix = "（已结束）"
 	return prefix + title + suffix
 
+## 生成一条清单行：时间加单行省略的标题，悬停展开详情；
+## 仅 planned 且未结束的条目带「完成」以及「推迟」或规划组的「取消」按钮。
 func _agenda_row(d: Dictionary) -> HBoxContainer:
 	var status := str(d.get("status", "planned")).strip_edges()
 	var grade := str(d.get("grade", "")).strip_edges()
@@ -2009,7 +2414,7 @@ func _agenda_row(d: Dictionary) -> HBoxContainer:
 	when.text = _agenda_time_text(d)
 	when.custom_minimum_size = Vector2(60, 0)
 	when.add_theme_font_size_override("font_size", 8)
-	when.add_theme_color_override("font_color", Color(GufengTheme.INK_SOFT, 0.75))
+	when.add_theme_color_override("font_color", Color(_journal_accent, 0.86))
 	when.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	when.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(when)
@@ -2037,7 +2442,7 @@ func _agenda_row(d: Dictionary) -> HBoxContainer:
 		var group := str(d.get("plan_group", ""))
 		if str(d.get("owner", "")) == "azure" and group != "":
 			var bc := _compact_button("取消")
-			bc.tooltip_text = "取消这一组 Azure 复习（不影响你自己的日程）"
+			bc.tooltip_text = "取消这一组 %s 复习（不影响你自己的日程）" % assistant_name
 			bc.pressed.connect(func(): schedule_plan_cancel_requested.emit(group))
 			row.add_child(bc)
 		else:
@@ -2047,6 +2452,8 @@ func _agenda_row(d: Dictionary) -> HBoxContainer:
 			row.add_child(bp)
 	return row
 
+## 返回日程分级短标签（固定 / 约定 / 锁定 / 截止 / 可调 / 待排 / 结束）；
+## grade 缺失时按课程、start_ts、截止时间、是否自动排班等字段兜底推断。
 func _grade_tag(d: Dictionary) -> String:
 	"""日程分级短标签（后端已分级；离线 / 测试数据时按字段兜底推断）。"""
 	if str(d.get("status", "")) == "done":
@@ -2080,6 +2487,7 @@ func _grade_tag(d: Dictionary) -> String:
 			return "结束"
 	return ""
 
+## 返回悬停卡里的分级长文案：优先后端 grade_label，否则由 _grade_tag 映射；已完成单独说明。
 func _grade_text(d: Dictionary) -> String:
 	if str(d.get("status", "")) == "done":
 		return "已完成（保留在日历里）"
@@ -2103,6 +2511,8 @@ func _grade_text(d: Dictionary) -> String:
 			return "已结束（不再自动重排）"
 	return ""
 
+## 返回悬停卡里的排班理由：优先后端 reason，否则按分级兜底；
+## 自动排班的条目会被推迟次数与「已超截止」改写或追加。
 func _reason_text(d: Dictionary) -> String:
 	"""悬停卡里的排班理由：后端 assignment 带 reason 时直接用，否则按字段兜底推断。"""
 	var custom := str(d.get("reason", "")).strip_edges()
@@ -2137,19 +2547,23 @@ func _reason_text(d: Dictionary) -> String:
 		text += "；已晚于截止"
 	return text
 
+## GridLayer 的重绘回调：画表头底色、今天列高亮、横线与列竖线、左侧节次分隔线；
+## 课表数据为空或尺寸过小时不画。
 func draw_schedule_table(c: Control, s: Vector2) -> void:
 	if _timetable.is_empty() or s.x < 4.0 or s.y < 4.0:
 		return
 	var col_w := float(_timetable.get("col_w", 0.0))
 	if col_w <= 0.0:
 		return
-	# 表头浅色底 + 网格线（细、低对比，课程块在它上面跨行）。
-	c.draw_rect(Rect2(Vector2.ZERO, Vector2(s.x, TABLE_HEAD_H)), Color(GufengTheme.ACCENT, 0.10))
+	# 纸面：表头一条雾面横带，左侧节次列稍深，像航海日志的栏头。
+	c.draw_rect(Rect2(Vector2.ZERO, Vector2(s.x, TABLE_HEAD_H)), Color(GufengTheme.PANEL_SOFT, 0.70))
+	c.draw_rect(Rect2(0, 0, TABLE_TIME_W, s.y), Color(GufengTheme.PAPER_TONE, 0.34))
 	var today_col := int(_timetable.get("today_col", -1))
 	if today_col >= 0 and today_col < 7:
 		var tx := TABLE_TIME_W + float(today_col) * col_w
-		c.draw_rect(Rect2(tx, 0, col_w, TABLE_HEAD_H), Color(GufengTheme.ACCENT, 0.20))
-		c.draw_rect(Rect2(tx, TABLE_HEAD_H, col_w, s.y - TABLE_HEAD_H), Color(GufengTheme.ACCENT, 0.035))
+		c.draw_rect(Rect2(tx, 0, col_w, TABLE_HEAD_H), Color(_journal_accent, 0.18))
+		c.draw_rect(Rect2(tx, TABLE_HEAD_H, col_w, s.y - TABLE_HEAD_H), Color(_journal_accent, 0.045))
+	# 横线用细实线，竖线用虚线：弱化成手账格，不抢课程纸签。
 	var line := Color(GufengTheme.INK, 0.10)
 	for i in range(TABLE_PERIODS + 1):
 		var y := TABLE_HEAD_H + float(i) * TABLE_ROW_H
@@ -2158,14 +2572,21 @@ func draw_schedule_table(c: Control, s: Vector2) -> void:
 		var x := 0.0 if i == 0 else TABLE_TIME_W + float(i - 1) * col_w
 		if i == 8:
 			x = s.x - 1.0
-		c.draw_line(Vector2(x, 0), Vector2(x, s.y), line, 1.0)
+		c.draw_dashed_line(Vector2(x, 0), Vector2(x, s.y), Color(GufengTheme.INK, 0.10), 1.0, 3.0)
+	# 表头底线 + 节次列分隔线 + 纸张下沿。
+	c.draw_line(Vector2(0, TABLE_HEAD_H), Vector2(s.x, TABLE_HEAD_H),
+		Color(_journal_accent, 0.34), 1.0)
 	c.draw_line(Vector2(TABLE_TIME_W, TABLE_HEAD_H), Vector2(TABLE_TIME_W, s.y),
+		Color(GufengTheme.INK, 0.18), 1.0)
+	c.draw_line(Vector2(0, s.y - 1), Vector2(s.x, s.y - 1),
 		Color(GufengTheme.INK, 0.16), 1.0)
 
+## 设置资料面板底部状态文字；标签尚未构建时忽略。
 func set_files_status(text: String) -> void:
 	if _files_status != null:
 		_files_status.text = str(text)
 
+## 切换资料面板忙碌态：禁用 / 恢复六个操作按钮，忙碌时写入「正在处理」提示。
 func set_files_busy(on: bool) -> void:
 	for b in [_files_scan, _files_refresh, _files_auto_plan, _files_archive,
 			_files_cleanup, _files_review]:
@@ -2174,6 +2595,7 @@ func set_files_busy(on: bool) -> void:
 	if on:
 		set_files_status("正在处理，请稍等…")
 
+## 生成资料 / 日程面板里的灰色提示标签（自动换行、最小宽 140）。
 func _files_hint(text: String) -> Label:
 	var lbl := Label.new()
 	lbl.text = text
@@ -2184,37 +2606,40 @@ func _files_hint(text: String) -> Label:
 	lbl.add_theme_color_override("font_color", Color(GufengTheme.INK_SOFT, 0.9))
 	return lbl
 
+## 生成小号文字按钮（34×20）并设好普通 / 悬停 / 按下三态样式，用于日程行与翻页。
 func _compact_button(text: String) -> Button:
-	"""小号文字按钮：紧凑边距，窄面板的日程行里也放得下。"""
+	"""小号手账按钮：纸签底 + 1px 边，悬停变琥珀，按下实心；窄面板也放得下。"""
 	var b := Button.new()
 	b.text = text
-	b.custom_minimum_size = Vector2(34, 20)
+	b.custom_minimum_size = Vector2(32, 19)
 	b.add_theme_font_size_override("font_size", 10)
 	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(GufengTheme.PANEL_SOFT, 0.92)
-	normal.border_color = GufengTheme.BORDER_SOFT
+	normal.bg_color = Color(GufengTheme.PANEL_SOFT, 0.62)
+	normal.border_color = Color(GufengTheme.BORDER_SOFT, 0.95)
 	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(6)
+	normal.set_corner_radius_all(3)
 	normal.content_margin_left = 4
 	normal.content_margin_right = 4
-	normal.content_margin_top = 2
-	normal.content_margin_bottom = 2
+	normal.content_margin_top = 1
+	normal.content_margin_bottom = 1
 	var hover := normal.duplicate()
-	hover.bg_color = GufengTheme.HOVER_BG
-	hover.border_color = Color(GufengTheme.ACCENT, 0.75)
+	hover.bg_color = Color(GufengTheme.PAPER_WARM, 0.96)
+	hover.border_color = Color(_journal_accent, 0.70)
 	var pressed := normal.duplicate()
-	pressed.bg_color = GufengTheme.ACCENT
-	pressed.border_color = GufengTheme.ACCENT
+	pressed.bg_color = _journal_accent
+	pressed.border_color = _journal_accent
 	b.add_theme_stylebox_override("normal", normal)
 	b.add_theme_stylebox_override("hover", hover)
 	b.add_theme_stylebox_override("pressed", pressed)
 	b.add_theme_color_override("font_color", GufengTheme.INK)
-	b.add_theme_color_override("font_hover_color", GufengTheme.ACCENT)
+	b.add_theme_color_override("font_hover_color", _journal_accent)
 	b.add_theme_color_override("font_pressed_color", GufengTheme.ON_ACCENT)
 	return b
 
 # ================= 气泡 =================
 
+## 显示桌宠情绪气泡（聊天 / 资料面板打开或文本为空时忽略）；
+## 时长优先用 secs，否则按文字长度由 _bubble_ttl 估算，随后重排气泡。
 func show_bubble(text: String, secs := 0.0) -> void:
 	if _chat_open or _files_open or _bubble == null:
 		return
@@ -2227,6 +2652,7 @@ func show_bubble(text: String, secs := 0.0) -> void:
 	_relayout_bubble()
 	queue_redraw()
 
+## 按当前窗口宽度与头像顶部位置重新计算气泡宽高（多行文字自适应），并请求重绘气泡尾巴。
 func _relayout_bubble() -> void:
 	var avail := maxf(120.0, size.x - 16.0)
 	var pet_top := _pet_box.position.y if _pet_box.size.y > 0 else size.y - pet_height - MARGIN
@@ -2242,11 +2668,13 @@ func _relayout_bubble() -> void:
 	_bubble.size = Vector2(avail, h)
 	queue_redraw()
 
+## 按文字长度估算气泡停留秒数，夹在 3.5~8 秒之间。
 func _bubble_ttl(text: String) -> float:
 	return clampf(3.0 + float(text.length()) * 0.06, 3.5, 8.0)
 
 # ================= 右键菜单 =================
 
+## 在 pos 处打开右键菜单：先取消清理确认，显示遮罩与菜单，测量尺寸后夹进窗口内。
 func open_menu(pos: Vector2) -> void:
 	if _menu == null:
 		return
@@ -2259,7 +2687,22 @@ func open_menu(pos: Vector2) -> void:
 	var mx := maxf(4.0, size.x - _menu.size.x - 4.0)
 	var my := maxf(4.0, size.y - _menu.size.y - 4.0)
 	_menu.position = Vector2(clampf(pos.x, 4.0, mx), clampf(pos.y, 4.0, my))
+	# 第一次测量可能发生在菜单还没按当前宽度排版的瞬间（窄窗里文字换行数不同，
+	# 会量出偏高的高度）；下一帧按真实最小尺寸再收一次，避免底部被裁掉。
+	call_deferred("_fit_menu")
 
+
+## 菜单打开后按真实最小尺寸再量一次，并夹回窗口内。
+func _fit_menu() -> void:
+	if _menu == null or not _menu.visible:
+		return
+	var m := _menu.get_combined_minimum_size()
+	_menu.size = m
+	var mx := maxf(4.0, size.x - m.x - 4.0)
+	var my := maxf(4.0, size.y - m.y - 4.0)
+	_menu.position = Vector2(clampf(_menu.position.x, 4.0, mx), clampf(_menu.position.y, 4.0, my))
+
+## 关闭右键菜单与遮罩并取消清理确认；菜单为空时也安全。
 func close_menu() -> void:
 	if _menu != null:
 		_menu.visible = false
@@ -2268,11 +2711,14 @@ func close_menu() -> void:
 	_menu_open = false
 	_disarm_clear_data()
 
+## 返回右键菜单当前是否展开。
 func is_menu_open() -> bool:
 	return _menu_open
 
 # ================= 拖动（悬浮球手感） =================
 
+## 头像的鼠标输入（由 _pet_anchor 的 gui_input 触发）：右键打开菜单；
+## 左键按下开始拖动，松开时结束拖动并区分点击与拖拽。
 func _on_pet_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
@@ -2288,6 +2734,7 @@ func _on_pet_input(event: InputEvent) -> void:
 				_finish_drag()
 				accept_event()
 
+## 开始拖动：记录鼠标与窗口起点，重置速度 / 位移 / 点击判定，并置位拖动中。
 func _begin_drag() -> void:
 	_inertia = false
 	_press_mouse = DisplayServer.mouse_get_position()
@@ -2321,6 +2768,7 @@ func _tick_drag(delta: float) -> void:
 	_last_drag_d = d
 	_last_motion_ms = now
 
+## 结束拖动：未真正移动就发出 interacted（摸摸反馈），移动过则按速度进入惯性滑行。
 func _finish_drag() -> void:
 	if not _window_dragging:
 		return
@@ -2330,12 +2778,15 @@ func _finish_drag() -> void:
 	else:
 		interacted.emit()
 
+## 松手后速度够大（不小于 110）才开启惯性滑行，否则直接保存窗口位置。
 func _start_inertia() -> void:
 	if _drag_vel.length() < 110.0:
 		save_position()
 		return
 	_inertia = true
 
+## 每帧回调：推进计时、隐藏到期的提醒卡 / 气泡 / 腮红，轮询拖动与惯性减速，
+## 更新粒子并重绘特效层与自身。
 func _process(delta: float) -> void:
 	_t += delta
 	if _reminder != null and _reminder.visible and Time.get_ticks_msec() >= _reminder_until:
@@ -2365,6 +2816,8 @@ func _process(delta: float) -> void:
 	_fx.queue_redraw()
 	queue_redraw()
 
+## 推进粒子与涟漪的存活时间，更新心形 / 星形粒子的位置与速度（含轻微重力），
+## 丢弃超过生命周期的项。
 func _update_particles(delta: float) -> void:
 	var keep: Array[Dictionary] = []
 	for p in _particles:
@@ -2383,6 +2836,7 @@ func _update_particles(delta: float) -> void:
 
 # ================= 绘制 / 点击反馈 =================
 
+## 自身重绘回调：气泡可见且聊天未打开时，在气泡底部画一个指向头像的小三角尾巴。
 func _draw() -> void:
 	# 气泡尾巴（不画任何待机摇摆 / 光环抖动）
 	if _bubble != null and _bubble.visible and not _chat_open:
@@ -2395,6 +2849,8 @@ func _draw() -> void:
 		]), Color(GufengTheme.PANEL_SOFT.r, GufengTheme.PANEL_SOFT.g,
 			GufengTheme.PANEL_SOFT.b, 0.97))
 
+## 供 FxLayer 每帧调用的特效绘制：按 _blush 画两颊腮红，再画心形 / 星形粒子与扩散涟漪，
+## 透明度随生命周期衰减。
 func draw_fx(c: CanvasItem) -> void:
 	if _blush > 0.01 and _pet_box.size.x > 0.0:
 		var fc := _pet_box.position
@@ -2429,6 +2885,7 @@ func draw_fx(c: CanvasItem) -> void:
 		rcol.a *= (1.0 - k) * 0.50
 		c.draw_arc(rp, rr, 0.0, TAU, 28, rcol, 1.8, true)
 
+## 用参数方程生成 n 个点的爱心多边形顶点，center 为中心、s 控制大小。
 func _heart_points(center: Vector2, s: float) -> PackedVector2Array:
 	var pts := PackedVector2Array()
 	var n := 18
@@ -2439,12 +2896,15 @@ func _heart_points(center: Vector2, s: float) -> PackedVector2Array:
 		pts.append(center + Vector2(x, y) * (s / 16.0))
 	return pts
 
+## 摸摸反馈：点亮 1.6 秒腮红，冒出 4 颗爱心并在头像下方扩散一圈涟漪；PetShell 收到交互时调用。
 func play_pat_effect() -> void:
 	_blush = 1.0
 	_blush_until = Time.get_ticks_msec() + int(BLUSH_SEC * 1000.0)
 	_spawn_hearts(4)
 	_spawn_ripple(_pet_box.position + Vector2(_pet_box.size.x * 0.5, _pet_box.size.y * 0.82), 5.0)
 
+## 播放情绪动作：把 blush / smile / laugh / proud / surprise / worried / sad 映射为腮红、
+## 爱心或星点，最多处理两个，未知动作跳过。
 func play_actions(acts: Array) -> void:
 	var played := 0
 	for a in acts:
@@ -2464,6 +2924,7 @@ func play_actions(acts: Array) -> void:
 		if played >= 2:
 			break
 
+## 在头像范围内随机撒 n 颗爱心粒子（带初速度与随机透明度），总量超过 24 时丢弃最旧的。
 func _spawn_hearts(n: int) -> void:
 	var sz := _pet_box.size
 	for i in n:
@@ -2479,6 +2940,7 @@ func _spawn_hearts(n: int) -> void:
 	while _particles.size() > 24:
 		_particles.pop_front()
 
+## 在头像范围内随机撒 n 颗星形粒子；未指定颜色时用黛色。
 func _spawn_sparkles(n: int, color := Color(0, 0, 0, 0)) -> void:
 	var col := color
 	if col.a <= 0.0:
@@ -2493,12 +2955,15 @@ func _spawn_sparkles(n: int, color := Color(0, 0, 0, 0)) -> void:
 			"color": col,
 		})
 
+## 在 pos 处添加一圈半径 radius、0.7 秒内向外扩散的涟漪。
 func _spawn_ripple(pos: Vector2, radius: float) -> void:
 	_ripples.append({"pos": pos, "r": radius, "age": 0.0, "life": 0.7,
 		"color": Color(GufengTheme.DAI.r, GufengTheme.DAI.g, GufengTheme.DAI.b, 0.7)})
 
 # ================= 聊天面板 =================
 
+## 追加一条聊天消息：先清洗标记，空文本忽略；重建历史时不写流水，
+## 非重建态按「紧邻同角色同文本」去重后写入 _chat_items 并生成气泡行；PetShell 推送消息时调用。
 func append_chat(role: String, text: String, ts: float = -1.0) -> void:
 	if _chat_log == null:
 		return
@@ -2517,6 +2982,7 @@ func append_chat(role: String, text: String, ts: float = -1.0) -> void:
 		_chat_items.append({"role": role, "text": clean, "ts": ts})
 	_append_chat_row(role, clean, ts)
 
+## 把消息时间戳按系统时区转成 "HH:MM"；ts 为负用当前时间，为 0（历史无时刻）返回空串。
 func _chat_clock(ts: float = -1.0) -> String:
 	"""把消息时间戳转成本地 HH:MM；``ts < 0`` 用当前时间，``ts <= 0`` 表示历史没有时刻。"""
 	var unix := Time.get_unix_time_from_system() if ts < 0.0 else ts
@@ -2526,14 +2992,19 @@ func _chat_clock(ts: float = -1.0) -> String:
 	var dt := Time.get_datetime_dict_from_unix_time(int(unix) + bias * 60)
 	return "%02d:%02d" % [int(dt.get("hour", 0)), int(dt.get("minute", 0))]
 
+## 清洗聊天文本：非用户消息依次剥掉双中括号标记、tone 标记、{动作} 与 <tool_call> 原文。
+## 与后端 backend/app/speech_text.py 的 strip_markers 属同一层兜底。
 func _clean_chat_text(role: String, text: String) -> String:
 	var clean := str(text).strip_edges()
 	if role != "user":
-		# 后台记忆存的是原始回复（可能带语气 / 动作标记）；显示前统一剥掉。
+		# 后台记忆存的是原始回复（可能带语气 / 情绪 / 动作标记）；显示前统一剥掉。
+		clean = _meta_tag_re.sub(clean, "", true).strip_edges()
 		clean = _tone_tag_re.sub(clean, "", true).strip_edges()
 		clean = _action_tag_re.sub(clean, "", true).strip_edges()
+		clean = _tool_tag_re.sub(clean, "", true).strip_edges()
 	return clean
 
+## 生成一条消息行：用户靠右、助手靠左并各用不同气泡样式，可选时间戳，然后滚到底部。
 func _append_chat_row(role: String, clean: String, ts: float = -1.0) -> void:
 	var row := HBoxContainer.new()
 	row.name = "UserRow" if role == "user" else "AiRow"
@@ -2580,6 +3051,8 @@ func _append_chat_row(role: String, clean: String, ts: float = -1.0) -> void:
 	_chat_log.add_child(row)
 	_scroll_chat()
 
+## 合并后端历史：空响应绝不清空当前会话；非空历史按「角色 + 文本」计数合并，
+## 未落库的当前消息接在末尾，最多保留 200 条后整体重建面板。
 func set_chat_history(items: Array) -> void:
 	"""把后端历史并进当前面板：**空响应绝不清空**，已有会话优先保留（v4.2.6）。
 
@@ -2630,24 +3103,28 @@ func set_chat_history(items: Array) -> void:
 	_chat_rebuilding = false
 	_scroll_chat()
 
+## 切换聊天忙碌态：禁用 / 恢复输入框与发送按钮，忙碌时状态行显示「正在想…」。
 func set_chat_busy(on: bool) -> void:
 	if _chat_input != null:
 		_chat_input.editable = not on
 	if _chat_send != null:
 		_chat_send.disabled = on
 	if _chat_status != null:
-		_chat_status.text = "Azure 正在想…" if on else ""
+		_chat_status.text = "%s 正在想…" % assistant_name if on else ""
 
+## 设置聊天状态行文字；标签为空时忽略。
 func set_chat_status(text: String) -> void:
 	if _chat_status != null:
 		_chat_status.text = str(text)
 
+## 等一帧让容器完成排版后，把聊天滚动到最底部。
 func _scroll_chat() -> void:
 	if _chat_scroll == null:
 		return
 	await get_tree().process_frame
 	_chat_scroll.scroll_vertical = int(_chat_scroll.get_v_scroll_bar().max_value)
 
+## 设置菜单里在线圆点的颜色：在线用黛色，离线用朱砂色。
 func set_online(on: bool) -> void:
 	if _online_dot != null:
 		_online_dot.add_theme_color_override("font_color",
@@ -2655,6 +3132,7 @@ func set_online(on: bool) -> void:
 
 # ================= 位置持久化 =================
 
+## 读取 user://pet_window.cfg 恢复窗口位置；配置缺失时落到屏幕右下角，最后统一夹进可用区域。
 func _restore_position() -> void:
 	var c := ConfigFile.new()
 	var ok := c.load("user://pet_window.cfg") == OK
@@ -2664,6 +3142,7 @@ func _restore_position() -> void:
 		pos = Vector2i(int(c.get_value("window", "x", pos.x)), int(c.get_value("window", "y", pos.y)))
 	DisplayServer.window_set_position(_clamp_window_pos(pos))
 
+## 把当前窗口坐标写入 user://pet_window.cfg（headless 下跳过）。
 func save_position() -> void:
 	if DisplayServer.get_name() == "headless":
 		return

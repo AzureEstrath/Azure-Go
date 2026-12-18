@@ -1,3 +1,5 @@
+## 【跨文件】上游：—
+## 　　　　　下游：—
 class_name AzureConfig
 extends RefCounted
 ## 配置加载/保存：优先读「可执行文件同目录 / config.json」，其次项目内 res://config.json
@@ -6,8 +8,10 @@ extends RefCounted
 ## openai（云端 OpenAI 兼容 /v1/audio/speech；有本地地址时本地优先，兼容旧配置）/
 ## aliyun（阿里云 Voice Studio 实时语音合成，WebSocket）。旧配置里的 "cosyvoice" 等未知值一律回落云端 openai
 const TTS_MODES := ["system", "local", "openai", "aliyun"]
-## 自用版界面主题（只影响客户端，后端不读）：暖白 / 宣纸 / 雾蓝 / 深色。
-const UI_THEMES := ["warm", "classic", "mist", "dark"]
+## 自用版界面主题（只影响客户端，后端不读）：暖杏 / 宣纸 / 瓷白 / 夜航 / 酒红暗金 / 素白雨青。
+const UI_THEMES := ["warm", "classic", "mist", "dark", "bordeaux", "snowink_rain"]
+## v6.0.0 陪伴模式节奏：安静 / 正常 / 活跃（只影响窥屏间隔，不影响是否看屏幕）。
+const COMPANION_PACES := ["quiet", "normal", "active"]
 ## 旧配置里已废弃的本地引擎音色 id → 回落模板默认音色；清单是**唯一副本**，UI（`Main._is_removed_voice()`）直接引用它。
 ## 自建 CosyVoice 服务仍在用的活音色（azure / azure-fast / melo）**不在此列**，必须原样保留（该服务默认音色就是 azure）。
 ## 这里用黑名单而非白名单：tts_voice 允许手填任意服务商音色，白名单会把用户自填值冲掉。
@@ -52,6 +56,10 @@ var persona_address_name := ""    # 高阶段称呼名（最多 16 字；留空=
 ## 时间感知（v3.9.0）：让她知道现在几点、这一局下了多久、你多久没来、连续第几天。
 ## 默认关；关掉=行为零变化（不注入时间块）。与画像开关同一格、**一次推一次** `/api/config`。
 var time_aware_enabled := false
+## 另一位助手的近况（v4.8.0）：空闲时后端只读对方的元数据并写进自己的记忆。默认开。
+var cross_assistant_enabled := true
+## 人物自发光（v5.0.2）：0..1，给 VRM 材质叠 emission；0=关闭。只影响客户端 3D 场景。
+var avatar_glow := 0.0
 # —— 前后端架构 ——
 # 编排（KataGo / LLM / 定式 / 情绪）全部在后端服务进程，游戏只做渲染与语音，经 REST + WebSocket 通信
 var backend_url := "http://127.0.0.1:8000"   # 后端服务地址（WS 地址由其推导）
@@ -67,8 +75,33 @@ var vlm_port := 8090
 var vlm_exe := ""                 # 高级：llama-server.exe 路径（留空自动找）
 var vlm_model := ""               # 高级：VLM gguf 路径（留空自动找）
 var vlm_mmproj := ""              # 高级：视觉编码器 mmproj 路径（留空自动找）
-## 自用版主视觉：warm / classic / mist / dark；默认雾蓝清透。只给客户端 `GufengTheme` 用。
+## v6.0.5 API 版：云端 VLM（OpenAI 兼容视觉接口）的 Key / 模型 id / 是否允许回退本地 CPU。
+## 本地版保持默认（空 / true），行为与旧版一致；API 版填 vlm_base_url + 这两项并关闭本地回退。
+var vlm_api_key := ""
+var vlm_api_model := ""
+var vlm_local_fallback := true
+## 屏幕文字识别方式：local=本地 RapidOCR/PaddleOCR；api=云端 VLM 读屏；off=关闭。
+## 用户偏好：embedding 与 OCR 硬件压力小，API 版默认仍可保留本地。
+var ocr_mode := "local"
+## v6.0.0 陪伴模式：按较快的节奏看屏幕（更快 OCR/VLM），像朋友在旁边看人打游戏。
+var companion_enabled := false
+var companion_pace := "normal"    # quiet / normal / active
+## 自用版主视觉：warm / classic / mist / dark / bordeaux；默认瓷白清透。只给客户端 `GufengTheme` 用。
 var ui_theme := "mist"
+## —— 双助手（v4.8.0）——
+## 启动选择页选定后由 Launcher 写入静态值；`load_config()` 每次都会带上它，
+## 这样 PetShell / Main / 子进程都能读到同一位助手。
+static var ACTIVE_ASSISTANT := "azure"
+var assistant_id := "azure"
+var assistant_name := "Azure"
+var assistant_mark := "A"
+var assistant_tagline := "温柔 · 含蓄 · 青蓝与宣纸"
+var assistant_style := ""
+var assistant_color := Color(0.33, 0.62, 0.82)
+var assistant_accent := Color(0.14, 0.48, 0.46)
+var assistant_greeting := "嗯，我在。右键可以聊天，也能打开围棋。"
+var assistant_thinking := "Azure 思考中…"
+var pet_texture_path := "res://assets/azure_pet.png"
 ## 桌面宠物形态（默认开）：启动先显示 2D 桌宠，右键「围棋陪练」才展开正式界面。
 ## 关掉 = 回到旧版「启动即主界面」；`--no-pet` / `--pet` 可临时覆盖本次运行。
 var pet_enabled := true
@@ -129,17 +162,33 @@ var tts_long_chunk := false       # 长句合并：单次 TTS 合成上限 100�
 var pet_chat_tts_prebuilt := true
 ## v4.2.9 桌宠聊天思考档：0 无 / 1 低（默认）/ 2 中 / 3 强；只影响聊天，棋评仍走 llm_think_mode。
 var pet_chat_think_level := 1
+## v5.0.8 启动动效风格：breath（一息微光）/ ribbon（暗色光带）/ ribbon_light（亮色光带）/ crystal（晶格生长）。
+## 启动页在服务拉起的同时播放（见 LaunchScreen.gd）；`--launch=<style>` 可临时覆盖，`--no-launch` 关闭。
+## 旧值 ink / orbit / press 仍可读，等价映射到 breath / ribbon / crystal。
+var launch_style := "ribbon_light"
 
 var _path := ""
 var _raw: Dictionary = {}       # 原样保存读到的配置，写回时只覆盖改动项（保留相对路径等写法）
 var cli_locked: Dictionary = {} # 被命令行覆盖过的字段（Main 里登记）：save() 不回写，保持「CLI 只影响本次运行」
 
+## 启动选择页选定的助手：之后的 `load_config()` 都按它应用默认 VRM / 主题 / 音色。
+static func set_active_assistant(id: String) -> void:
+	ACTIVE_ASSISTANT = AssistantProfiles.normalize(id)
+
 ## 读取配置；`path` 留空时按「可执行文件同目录 / config.json」→「res://config.json」依次查找（测试可传入临时文件）
 static func load_config(path := "") -> AzureConfig:
 	var c := AzureConfig.new()
+	c.assistant_id = AssistantProfiles.normalize(ACTIVE_ASSISTANT)
 	var exe_dir := OS.get_executable_path().get_base_dir()
 	var text := ""
-	var candidates: Array = [path] if path != "" else [exe_dir.path_join("config.json"), "res://config.json"]
+	var candidates: Array = [path] if path != "" else []
+	if candidates.is_empty():
+		# v6.0.5：AZURE_GAME_CONFIG 可指定配置文件（dev_api.ps1 用它切到 config.api.json，不影响本地版）
+		var env_cfg := OS.get_environment("AZURE_GAME_CONFIG").strip_edges()
+		if env_cfg != "":
+			candidates.append(env_cfg)
+		candidates.append(exe_dir.path_join("config.json"))
+		candidates.append("res://config.json")
 	for p in candidates:
 		if FileAccess.file_exists(p):
 			var f := FileAccess.open(p, FileAccess.READ)
@@ -167,6 +216,15 @@ static func load_config(path := "") -> AzureConfig:
 			if typeof(addr_name) == TYPE_STRING:   # null / 数字 / 对象是脏值：保留默认空串
 				c.persona_address_name = (addr_name as String).strip_edges().substr(0, 16)
 			c.time_aware_enabled = _normalize_flag(d.get("time_aware_enabled"), c.time_aware_enabled)
+			c.cross_assistant_enabled = _normalize_flag(
+				d.get("cross_assistant_enabled"), c.cross_assistant_enabled)
+			var ag = d.get("avatar_glow", c.avatar_glow)
+			if typeof(ag) == TYPE_INT or typeof(ag) == TYPE_FLOAT:
+				c.avatar_glow = clampf(float(ag), 0.0, 1.0)
+			elif typeof(ag) == TYPE_STRING:
+				c.avatar_glow = clampf((ag as String).to_float(), 0.0, 1.0)
+			else:
+				c.avatar_glow = 0.0
 			c.backend_url = str(d.get("backend_url", c.backend_url))
 			c.auto_start_services = _normalize_flag(d.get("auto_start_services"), c.auto_start_services)
 			c.vlm_enabled = _normalize_flag(d.get("vlm_enabled"), c.vlm_enabled)
@@ -176,6 +234,17 @@ static func load_config(path := "") -> AzureConfig:
 			c.vlm_exe = str(d.get("vlm_exe", c.vlm_exe)).strip_edges()
 			c.vlm_model = str(d.get("vlm_model", c.vlm_model)).strip_edges()
 			c.vlm_mmproj = str(d.get("vlm_mmproj", c.vlm_mmproj)).strip_edges()
+			var vlm_key_raw = d.get("vlm_api_key", c.vlm_api_key)
+			if typeof(vlm_key_raw) == TYPE_STRING:   # null / 数字是脏值：保持默认空串
+				c.vlm_api_key = (vlm_key_raw as String).strip_edges()
+			var vlm_model_raw = d.get("vlm_api_model", c.vlm_api_model)
+			if typeof(vlm_model_raw) == TYPE_STRING:
+				c.vlm_api_model = (vlm_model_raw as String).strip_edges()
+			c.vlm_local_fallback = _normalize_flag(d.get("vlm_local_fallback"), c.vlm_local_fallback)
+			var ocr_m := str(d.get("ocr_mode", c.ocr_mode)).strip_edges().to_lower()
+			c.ocr_mode = ocr_m if ocr_m in ["local", "api", "off"] else "local"
+			c.companion_enabled = _normalize_flag(d.get("companion_enabled"), c.companion_enabled)
+			c.companion_pace = _normalize_companion_pace(str(d.get("companion_pace", c.companion_pace)))
 			c.ui_theme = _normalize_ui_theme(str(d.get("ui_theme", c.ui_theme)))
 			c.pet_enabled = _normalize_flag(d.get("pet_enabled"), c.pet_enabled)
 			c.pet_height = clampi(int(d.get("pet_height", c.pet_height)), 96, 360)
@@ -227,10 +296,151 @@ static func load_config(path := "") -> AzureConfig:
 			c.tts_long_chunk = bool(d.get("tts_long_chunk", c.tts_long_chunk))
 			c.pet_chat_tts_prebuilt = bool(d.get("pet_chat_tts_prebuilt", c.pet_chat_tts_prebuilt))
 			c.pet_chat_think_level = clampi(int(d.get("pet_chat_think_level", c.pet_chat_think_level)), 0, 3)
+			c.launch_style = str(d.get("launch_style", c.launch_style)).strip_edges().to_lower()
+			# 旧键（v5.0.6 的 ink / orbit / press）映射到新三套；未知值回落 breath
+			c.launch_style = {"ink": "breath", "orbit": "ribbon", "press": "crystal"}.get(
+				c.launch_style, c.launch_style)
+			if c.launch_style not in ["breath", "ribbon", "ribbon_light", "crystal"]:
+				c.launch_style = "breath"
 			c.tts_local_base_url = str(d.get("tts_local_base_url", c.tts_local_base_url)).strip_edges()
 			c.tts_local_model = str(d.get("tts_local_model", c.tts_local_model)).strip_edges()
 			c.tts_local_voice = str(d.get("tts_local_voice", c.tts_local_voice)).strip_edges()
+	c._apply_assistant()
 	return c
+
+## 应用当前助手的默认值与 `config.json` 里的覆盖项。
+## Azure 沿用旧配置的 `vrm_path` / `ui_theme` / 音色；Bordeaux 默认用自己的模型、
+## 酒红主题与独立音色，用户可在 `assistants.bordeaux` 下逐项覆盖。
+func _apply_assistant() -> void:
+	var prof := AssistantProfiles.profile(assistant_id)
+	assistant_id = str(prof["id"])
+	assistant_name = str(prof["name"])
+	assistant_mark = str(prof["mark"])
+	assistant_tagline = str(prof["tagline"])
+	assistant_style = str(prof["style"])
+	assistant_color = prof["color"]
+	assistant_accent = prof["accent"]
+	assistant_greeting = str(prof["greeting"])
+	assistant_thinking = str(prof["thinking"])
+	pet_texture_path = str(prof["pet_texture"])
+	var overrides: Dictionary = {}
+	var all_asst = _raw.get("assistants", null)
+	if typeof(all_asst) == TYPE_DICTIONARY:
+		var one = (all_asst as Dictionary).get(assistant_id, null)
+		if typeof(one) == TYPE_DICTIONARY:
+			overrides = one
+	if assistant_id == "azure":
+		# Azure 保留旧配置的全局值；只有 `assistants.azure` 显式写了才覆盖。
+		vrm_path = str(overrides.get("vrm_path", vrm_path))
+		ui_theme = _normalize_ui_theme(str(overrides.get("ui_theme", ui_theme)))
+		if overrides.has("tts_voice"):
+			tts_voice = _normalize_tts_voice(str(overrides["tts_voice"]))
+		if overrides.has("tts_local_voice"):
+			tts_local_voice = str(overrides["tts_local_voice"]).strip_edges()
+		if overrides.has("tts_pitch"):
+			tts_pitch = float(overrides["tts_pitch"])
+	else:
+		vrm_path = str(overrides.get("vrm_path", prof["vrm_path"]))
+		ui_theme = _normalize_ui_theme(str(overrides.get("ui_theme", prof["ui_theme"])))
+		tts_local_voice = str(overrides.get("tts_local_voice", prof["tts_local_voice"]))
+		if overrides.has("tts_voice"):
+			tts_voice = _normalize_tts_voice(str(overrides["tts_voice"]))
+		tts_pitch = float(overrides.get("tts_pitch", prof["tts_pitch"]))
+
+
+## 当前助手实际连接的后端地址（v5.0.2 双后端热切换）。
+## 默认本机 8000 时：Azure 用 8000、Bordeaux 用 8001，两位后端可同时常驻，切换不再重启进程。
+## 远端 / 自定义端口保持原值；`assistants.<id>.backend_url` 可显式覆盖；
+## `--backend-url=` 属于本次运行锁定值，也不重映射（否则 CLI 会被助手端口悄悄改掉）。
+func effective_backend_url() -> String:
+	var base := backend_url.strip_edges()
+	if base == "":
+		base = "http://127.0.0.1:8000"
+	if assistant_id == "azure" or bool(cli_locked.get("backend_url", false)):
+		return base
+	var explicit := str(_assistant_overrides().get("backend_url", "")).strip_edges()
+	if explicit != "":
+		return explicit
+	if _is_loopback_url(base) and _url_port(base) == 8000:
+		var port := int(AssistantProfiles.profile(assistant_id).get("backend_port", 8001))
+		return _replace_url_port(base, port)
+	return base
+
+## 取 `assistants.<当前助手>` 的覆盖字典；缺失或脏值回 `{}`
+func _assistant_overrides() -> Dictionary:
+	var all_asst = _raw.get("assistants", null)
+	if typeof(all_asst) == TYPE_DICTIONARY:
+		var one = (all_asst as Dictionary).get(assistant_id, null)
+		if typeof(one) == TYPE_DICTIONARY:
+			return one
+	return {}
+
+## 判断 URL 的主机是否本机回环（127.0.0.1 / localhost / [::1]）
+static func _is_loopback_url(url: String) -> bool:
+	var u := url.strip_edges().to_lower()
+	var hostport := u
+	if u.begins_with("http://"):
+		hostport = u.substr(7)
+	elif u.begins_with("https://"):
+		hostport = u.substr(8)
+	hostport = hostport.get_slice("/", 0)
+	var host := hostport
+	if hostport.begins_with("["):
+		var close := hostport.find("]")
+		host = hostport.substr(0, close + 1) if close > 0 else hostport
+	else:
+		host = hostport.get_slice(":", 0)
+	return host in ["127.0.0.1", "localhost", "[::1]"]
+
+## 从 URL 取端口；未写端口按 scheme 回 80 / 443，端口不是数字也回该默认值
+static func _url_port(url: String) -> int:
+	var u := url.strip_edges()
+	var secure := u.to_lower().begins_with("https://")
+	var hostport := u
+	if u.to_lower().begins_with("http://"):
+		hostport = u.substr(7)
+	elif u.to_lower().begins_with("https://"):
+		hostport = u.substr(8)
+	hostport = hostport.get_slice("/", 0)
+	var default_port := 443 if secure else 80
+	if hostport.begins_with("["):
+		var close := hostport.find("]")
+		var rest := hostport.substr(close + 1) if close > 0 else ""
+		if rest.begins_with(":"):
+			var p := rest.substr(1)
+			return p.to_int() if p.is_valid_int() else default_port
+		return default_port
+	var parts := hostport.split(":")
+	if parts.size() >= 2 and (parts[1] as String).is_valid_int():
+		return (parts[1] as String).to_int()
+	return default_port
+
+## 替换 URL 的端口（保留 scheme / 主机 / 路径），端口夹到 1024..65535；没有 scheme 原样返回
+static func _replace_url_port(url: String, port: int) -> String:
+	var u := url.strip_edges()
+	var lower := u.to_lower()
+	var scheme_len := 0
+	if lower.begins_with("http://"):
+		scheme_len = 7
+	elif lower.begins_with("https://"):
+		scheme_len = 8
+	if scheme_len == 0:
+		return u
+	var slash := u.find("/", scheme_len)
+	var hostport := u.substr(scheme_len, (slash - scheme_len) if slash >= 0 else (u.length() - scheme_len))
+	var host := hostport
+	if hostport.begins_with("["):
+		var close := hostport.find("]")
+		host = hostport.substr(0, close + 1) if close > 0 else hostport
+	else:
+		host = hostport.get_slice(":", 0)
+	var suffix := u.substr(scheme_len + hostport.length())
+	return u.substr(0, scheme_len) + host + ":" + str(clampi(port, 1024, 65535)) + suffix
+
+## 云端 VLM 的生效 Key：环境变量 AZURE_VLM_API_KEY 优先于 config.json（避免把 Key 写进仓库/安装包）。
+func vlm_key_effective() -> String:
+	var env_key := OS.get_environment("AZURE_VLM_API_KEY").strip_edges()
+	return env_key if env_key != "" else vlm_api_key.strip_edges()
 
 ## 实际朗读路线（只用于界面提示；合成在后端，按 本地 → 云端 → 系统 逐级降级）
 func tts_route_label() -> String:
@@ -258,11 +468,17 @@ static func _normalize_tts_mode(v: String) -> String:
 	var m := v.strip_edges().to_lower()
 	return m if m in TTS_MODES else "openai"
 
-## 主题归一化：未知值回落雾蓝（默认），避免旧配置 / 手写值让启动落进空主题。
+## 主题归一化：未知值回落瓷白（默认），避免旧配置 / 手写值让启动落进空主题。
 static func _normalize_ui_theme(v: String) -> String:
 	var s := v.strip_edges().to_lower()
 	return s if s in UI_THEMES else "mist"
 
+## 陪伴节奏归一化：未知值回落 normal，别让手写配置把窥屏间隔算成 0。
+static func _normalize_companion_pace(v: String) -> String:
+	var s := v.strip_edges().to_lower()
+	return s if s in COMPANION_PACES else "normal"
+
+## 端口归一化：数值 / 数字字符串夹到 1024..65535，脏值改用 `fallback`
 static func _normalize_port(v, fallback: int) -> int:
 	if typeof(v) == TYPE_INT or typeof(v) == TYPE_FLOAT:
 		return clampi(int(v), 1024, 65535)
@@ -386,6 +602,8 @@ func save() -> bool:
 	d.erase("katago_bin")
 	d.erase("katago_model")
 	d.erase("katago_config")
+	# v5.0.9：漫画滤镜已整体移除；旧配置里的键不再有任何读取方，保存时顺手清掉。
+	d.erase("manga_filter_enabled")
 	d["max_visits"] = max_visits
 	d["joseki_teach"] = joseki_teach
 	d["joseki_rate"] = joseki_rate                 # 与开关同一格：关闭档也写回（重新开启时频率能回来）
@@ -398,6 +616,8 @@ func save() -> bool:
 	d["persona_relationship_enabled"] = persona_relationship_enabled   # 关系称呼变化（默认关）
 	d["persona_address_name"] = persona_address_name                   # 高阶段称呼名；空=仍叫原名
 	d["time_aware_enabled"] = time_aware_enabled  # 时间感知（默认关）：两个字段一起原子推一次 `/api/config`
+	d["cross_assistant_enabled"] = cross_assistant_enabled   # 另一位助手近况（默认开）
+	d["avatar_glow"] = avatar_glow                           # 人物自发光（0..1，客户端渲染）
 	d.erase("backend_mode")                       # 只剩「连后端」一条路径：旧配置里的 backend_mode 不再写回
 	d["backend_url"] = backend_url
 	d["auto_start_services"] = auto_start_services
@@ -408,7 +628,13 @@ func save() -> bool:
 	d["vlm_exe"] = vlm_exe
 	d["vlm_model"] = vlm_model
 	d["vlm_mmproj"] = vlm_mmproj
-	d["ui_theme"] = ui_theme
+	d["vlm_api_key"] = vlm_api_key
+	d["vlm_api_model"] = vlm_api_model
+	d["vlm_local_fallback"] = vlm_local_fallback
+	d["ocr_mode"] = ocr_mode
+	d["companion_enabled"] = companion_enabled
+	d["companion_pace"] = companion_pace
+	d["ui_theme"] = ui_theme if assistant_id == "azure" else str(d.get("ui_theme", "mist"))
 	d["pet_enabled"] = pet_enabled
 	d["pet_height"] = pet_height
 	d["llm_base_url"] = llm_base_url
@@ -420,16 +646,16 @@ func save() -> bool:
 	d.erase("llm_port")
 	d.erase("llm_exe")
 	d.erase("llm_model_path")
-	d["vrm_path"] = d.get("vrm_path", vrm_path)
+	d["vrm_path"] = vrm_path if assistant_id == "azure" else str(d.get("vrm_path", "Azure.vrm"))
 	d.merge({
 		"tts_enabled": tts_enabled,
 		"tts_mode": tts_mode,
 		"tts_base_url": tts_base_url,
 		"tts_model": tts_model,
 		"tts_api_key": tts_api_key,
-		"tts_voice": tts_voice,
+		"tts_voice": tts_voice if assistant_id == "azure" else str(d.get("tts_voice", TTS_VOICE_DEFAULT)),
 		"tts_speed": tts_speed,
-		"tts_pitch": tts_pitch,
+		"tts_pitch": tts_pitch if assistant_id == "azure" else float(d.get("tts_pitch", 1.0)),
 		"tts_volume": tts_volume,
 		"sfx_enabled": sfx_enabled,
 		"sfx_volume": sfx_volume,
@@ -449,10 +675,30 @@ func save() -> bool:
 		"tts_long_chunk": tts_long_chunk,
 		"pet_chat_tts_prebuilt": pet_chat_tts_prebuilt,
 		"pet_chat_think_level": pet_chat_think_level,
+		"launch_style": launch_style,
 	}, true)
 	d.erase("tts_auto_start")                     # 本地语音服务拉起已删除：旧键不再写回
 	d.erase("tts_bf16")
 	d.erase("tts_short_prompt")
+	# 双助手：只把当前助手真正需要隔离的显示项写进自己的块，绝不把 Bordeaux 的主题 /
+	# 音色写成 Azure 的全局值（否则下次选 Azure 会继承酒红主题）。
+	var raw_asst = _raw.get("assistants", null)
+	var assistants: Dictionary = {}
+	if typeof(raw_asst) == TYPE_DICTIONARY:
+		assistants = (raw_asst as Dictionary).duplicate(true)
+	if assistant_id != "azure":
+		var cur: Dictionary = {}
+		var maybe_cur = assistants.get(assistant_id, null)
+		if typeof(maybe_cur) == TYPE_DICTIONARY:
+			cur = maybe_cur
+		cur["ui_theme"] = ui_theme
+		cur["vrm_path"] = vrm_path
+		cur["tts_voice"] = tts_voice
+		cur["tts_local_voice"] = tts_local_voice
+		cur["tts_pitch"] = tts_pitch
+		assistants[assistant_id] = cur
+	if not assistants.is_empty():
+		d["assistants"] = assistants
 	for k in cli_locked:                      # 命令行覆盖过的字段保持原值：--llm/--model/--key 只影响本次运行
 		if _raw.has(k):
 			d[k] = _raw[k]

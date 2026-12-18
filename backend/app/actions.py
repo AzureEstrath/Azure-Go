@@ -8,6 +8,9 @@
 白名单刻意做得很小：程序化骨架只有表情、脸红、视线这些能演的动作，开太多名字只会让模型
 写出前端做不出来的“动作”。
 """
+# 【跨文件】上游：agent.py、agent_graph.py、full_review.py、main.py ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import json
 import re
@@ -44,6 +47,10 @@ def clean_actions(text, limit: int = 2) -> str:
         cap = 2
 
     def _repl(m):
+        """``re.sub`` 的替换函数：白名单且未超额度就原样保留，其余（含未知标签）删掉。
+
+        ``kept`` 用单元素列表是为了在闭包里累加——每次替换都要看「已经保留了几个」。
+        """
         raw = m.group(1).strip()
         if not raw:
             return ""

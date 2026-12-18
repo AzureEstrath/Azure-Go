@@ -8,6 +8,9 @@
 ``list_games`` → []，``get_game`` → None，``delete_game`` → False），绝不影响对局与库列表。
 构造期**不碰磁盘**；只有写路径（add / delete / ensure_demo）才按需建目录与库。
 """
+# 【跨文件】上游：— ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import json
 import math
@@ -84,6 +87,7 @@ DEMO_RECORD = {
 
 
 def _json(v, default: str) -> str:
+    """值 → 存库用的 JSON 文本：``None`` → ``default``；已是字符串原样返回；序列化失败也退回 ``default``。"""
     if v is None:
         return default
     if isinstance(v, str):
@@ -95,6 +99,7 @@ def _json(v, default: str) -> str:
 
 
 def _load(v, default):
+    """库里的 JSON 文本 → 对象：解析失败 / ``None`` → ``default``；非字符串原样返回。"""
     if isinstance(v, str):
         try:
             return json.loads(v)
@@ -119,6 +124,13 @@ def _num(v):
 
 
 def _clean_moves(moves) -> list:
+    """把各种形态的着法归一成 ``[["black", "Q16"], ...]``，入库与 SGF 导出共用这一份清洗。
+
+    输入：列表 / 元组 / 字典混合的着法；颜色认 ``b`` / ``black`` / ``黑`` 与 ``w`` / ``white`` / ``白``。
+    输出：新列表——颜色已归一、空坐标写成 ``"pass"``、超过 ``MAX_MOVES`` 手截断。
+    跨文件：``GameStore.add_game`` 用它做入库前校验，``sgf._move_parts`` 是同一套颜色口径。
+    **硬约束**：不抛异常、不修改入参；认不出的条目直接跳过（宁可少一手，不写坏记录）。
+    """
     out = []
     if not isinstance(moves, (list, tuple)):
         return out
@@ -146,6 +158,10 @@ class GameStore:
     """``games.db`` 的门面：构造期不吃磁盘 IO，所有故障都在方法内降级。"""
 
     def __init__(self, db_path: str = ""):
+        """记住库路径（空串 → ``DEFAULT_DB_PATH``），并建好示例播种锁。
+
+        **硬约束**：构造期**不碰磁盘**——建目录 / 建表推迟到 ``_connect``，只有写路径才真正开库。
+        """
         self._db_path = str(db_path or "").strip() or DEFAULT_DB_PATH
         self._warned = set()
         # 首访播种的「检查 → 写入」必须原子：前端连点两次「刷新」会并发打两次 /api/games，
@@ -155,12 +171,19 @@ class GameStore:
     # —— 内部 ——
 
     def _warn(self, key: str, e) -> None:
+        """同一类失败只吵一次：``key`` 首次出现时打印一行「已降级」日志，之后静默。"""
         if key in self._warned:
             return
         self._warned.add(key)
         print("[Games] %s（已降级）：%s" % (key, e))
 
     def _connect(self):
+        """打开 ``games.db``：缺目录先建，开 WAL / ``synchronous=NORMAL`` 并确保表结构，返回连接。
+
+        输出：``sqlite3.Connection``（``row_factory=Row``），由调用方负责 ``close()``。
+        跨文件：所有公开方法都经它开库，各自的 ``try/except`` 负责降级。
+        **硬约束**：失败直接抛给调用方（不在这里吞异常）；这里只建目录与表，不写业务数据。
+        """
         d = os.path.dirname(os.path.abspath(self._db_path))
         if d and not os.path.isdir(d):
             os.makedirs(d, exist_ok=True)
@@ -291,6 +314,10 @@ class GameStore:
             return None
 
     def delete_game(self, game_id: int) -> bool:
+        """按 id 删除一局：返回是否真的删掉了一行。
+
+        id 非法 / 不存在 / 库故障都返回 ``False``（故障另打一行降级日志，不抛）。
+        """
         try:
             gid = int(game_id)
         except (TypeError, ValueError):
@@ -308,6 +335,7 @@ class GameStore:
             return False
 
     def count(self) -> int:
+        """返回棋谱总数；库缺失 / 不可读时降级为 ``0``（只打一行日志）。"""
         try:
             conn = self._connect()
             try:

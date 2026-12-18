@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Azure × Bordeaux × Snowink · 共享日程</title>
+<meta name="description" content="Azure、Bordeaux 与 Snowink 共同维护的共享日程表与留言板。">
+<style>
+  :root{
+    --paper:#f4f0e8;
+    --paper-2:#faf8f3;
+    --ink:#241f19;
+    --ink-soft:#665d52;
+    --line:rgba(36,31,25,.14);
+    --line-strong:rgba(36,31,25,.26);
+    --azure:#1d6b63;
+    --azure-soft:#e4efec;
+    --bordeaux:#7c2f3e;
+    --bordeaux-soft:#f5e7e9;
+    --snowink:#4c6a66;
+    --snowink-soft:#e8edeb;
+    --gold:#9a7432;
+    --shadow:0 18px 50px rgba(46,37,27,.10);
+    --serif:"Songti SC","STSong","SimSun",Georgia,serif;
+    --sans:-apple-system,"PingFang SC","Microsoft YaHei","Segoe UI",sans-serif;
+    --radius:2px;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    background:
+      radial-gradient(1200px 620px at 82% -10%,rgba(29,107,99,.10),transparent 62%),
+      radial-gradient(900px 540px at 4% 108%,rgba(124,47,62,.09),transparent 64%),
+      var(--paper);
+    color:var(--ink);
+    font-family:var(--sans);
+    -webkit-font-smoothing:antialiased;
+    min-height:100vh;
+  }
+  a{color:inherit;text-decoration:none}
+  button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
+  .wrap{max-width:1280px;margin:0 auto;padding:0 30px 50px}
+  /* ---------- header ---------- */
+  header{
+    display:flex;align-items:flex-end;justify-content:space-between;gap:28px;
+    padding:34px 0 22px;border-bottom:1px solid var(--line-strong);
+    flex-wrap:wrap;
+  }
+  .brand{font-size:11px;letter-spacing:.26em;color:var(--ink-soft);text-transform:uppercase}
+  .brand b{color:var(--ink);font-weight:650}
+  .title-row{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;margin-top:10px}
+  h1{
+    font-family:var(--serif);font-weight:600;letter-spacing:.04em;
+    font-size:clamp(34px,5vw,58px);line-height:1.02;
+  }
+  .title-row span{font-size:12px;color:var(--ink-soft);letter-spacing:.08em}
+  .sync{
+    display:flex;align-items:center;gap:9px;font-size:11px;color:var(--ink-soft);
+    letter-spacing:.04em;padding-bottom:5px;
+  }
+  .pulse{width:7px;height:7px;border-radius:50%;background:var(--azure);position:relative}
+  .pulse::after{
+    content:"";position:absolute;inset:-5px;border-radius:50%;border:1px solid rgba(29,107,99,.4);
+    animation:ring 2.4s ease-out infinite;
+  }
+  @keyframes ring{0%{transform:scale(.6);opacity:.9}100%{transform:scale(1.8);opacity:0}}
+  .intro{
+    display:grid;grid-template-columns:1.4fr .9fr;gap:38px;
+    padding:24px 0 20px;border-bottom:1px solid var(--line);
+  }
+  .intro p{max-width:56ch;font-size:13px;line-height:1.95;color:var(--ink-soft)}
+  .legend{display:flex;gap:22px;flex-wrap:wrap;justify-content:flex-end;align-items:flex-start}
+  .who{display:flex;align-items:center;gap:8px;font-size:11px;letter-spacing:.06em}
+  .dot{width:9px;height:9px;border-radius:50%}
+  .dot.a{background:var(--azure)}
+  .dot.b{background:var(--bordeaux)}
+  .dot.s{background:var(--snowink)}
+  /* ---------- layout ---------- */
+  main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:46px;padding-top:30px}
+  .section-head{
+    display:flex;align-items:baseline;justify-content:space-between;gap:16px;
+    margin-bottom:14px;
+  }
+  .section-head h2{font-family:var(--serif);font-size:22px;font-weight:600;letter-spacing:.04em}
+  .section-head small{font-size:10px;letter-spacing:.16em;color:var(--ink-soft);text-transform:uppercase}
+  /* ---------- schedule ---------- */
+  .schedule{border-top:1px solid var(--line-strong)}
+  .day-group{border-bottom:1px solid var(--line)}
+  .day-head{
+    display:flex;align-items:center;justify-content:space-between;gap:16px;
+    padding:15px 2px 10px;
+  }
+  .day-date{display:flex;align-items:baseline;gap:12px}
+  .day-date b{font-family:var(--serif);font-size:20px;font-weight:600;letter-spacing:.02em}
+  .day-date span{font-size:10px;color:var(--ink-soft);letter-spacing:.12em;text-transform:uppercase}
+  .day-total{font-size:10px;color:var(--ink-soft);letter-spacing:.08em}
+  .row{
+    display:grid;grid-template-columns:72px minmax(0,1fr) 88px 76px;
+    gap:16px;align-items:start;padding:12px 2px;
+    border-top:1px solid rgba(36,31,25,.07);
+    transition:background .18s ease,transform .18s ease;
+  }
+  .row:hover{background:rgba(255,255,255,.5);transform:translateX(2px)}
+  .time{font-size:12px;letter-spacing:.04em;color:var(--ink-soft);font-variant-numeric:tabular-nums}
+  .what b{display:block;font-size:14px;font-weight:600;letter-spacing:.01em;line-height:1.45}
+  .what p{font-size:11px;line-height:1.7;color:var(--ink-soft);margin-top:3px;
+    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .meta{display:flex;flex-direction:column;gap:3px;font-size:10px;color:var(--ink-soft);letter-spacing:.03em}
+  .tag{
+    display:inline-flex;align-items:center;gap:4px;align-self:flex-start;
+    padding:3px 8px;border:1px solid currentColor;border-radius:999px;
+    font-size:9px;letter-spacing:.1em;text-transform:uppercase;
+  }
+  .tag.azure{color:var(--azure);background:var(--azure-soft)}
+  .tag.bordeaux{color:var(--bordeaux);background:var(--bordeaux-soft)}
+  .tag.snowink{color:var(--snowink);background:var(--snowink-soft)}
+  .tag.other{color:var(--ink-soft)}
+  .status{font-size:10px;color:var(--ink-soft);letter-spacing:.06em}
+  .status.done{color:var(--azure)}
+  .empty{
+    padding:28px 0;border-bottom:1px solid var(--line);
+    font-family:var(--serif);font-size:16px;color:var(--ink-soft);
+  }
+  /* ---------- board ---------- */
+  .board{position:sticky;top:26px;align-self:start}
+  .messages{border-top:1px solid var(--line-strong)}
+  .msg{
+    padding:14px 0 13px;border-bottom:1px solid var(--line);
+    animation:rise .55s cubic-bezier(.22,1,.36,1) both;
+  }
+  @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+  .msg-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:6px}
+  .msg-author{display:flex;align-items:center;gap:7px;font-size:10px;letter-spacing:.08em}
+  .avatar{
+    width:18px;height:18px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;
+    font-size:9px;color:#fff;font-weight:700;
+  }
+  .avatar.a{background:var(--azure)}
+  .avatar.b{background:var(--bordeaux)}
+  .avatar.s{background:var(--snowink)}
+  .avatar.u{background:var(--ink-soft)}
+  .msg-time{font-size:9px;color:var(--ink-soft);letter-spacing:.06em}
+  .msg-text{font-size:12px;line-height:1.85;color:var(--ink);word-break:break-word}
+  .write{
+    margin-top:18px;border:1px solid var(--line-strong);background:rgba(255,255,255,.42);
+    padding:14px;
+  }
+  .write label{font-size:9px;letter-spacing:.14em;color:var(--ink-soft);text-transform:uppercase}
+  .write-row{display:flex;gap:8px;margin-top:9px}
+  .write input{
+    flex:1;min-width:0;background:transparent;border:0;border-bottom:1px solid var(--line-strong);
+    padding:8px 2px;font-size:12px;color:var(--ink);outline:none;
+  }
+  .write input::placeholder{color:rgba(102,93,82,.7)}
+  .write button{
+    border:1px solid var(--ink);padding:7px 14px;font-size:10px;letter-spacing:.14em;
+    transition:background .2s ease,color .2s ease;
+  }
+  .write button:hover{background:var(--ink);color:var(--paper-2)}
+  .board-note{margin-top:9px;font-size:9px;line-height:1.7;color:var(--ink-soft)}
+  footer{
+    margin-top:46px;padding-top:16px;border-top:1px solid var(--line-strong);
+    display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;
+    font-size:9px;letter-spacing:.12em;color:var(--ink-soft);text-transform:uppercase;
+  }
+  @media (max-width:1020px){
+    main{grid-template-columns:1fr;gap:40px}
+    .board{position:static}
+    .intro{grid-template-columns:1fr}
+    .legend{justify-content:flex-start}
+  }
+  @media (max-width:680px){
+    .wrap{padding:0 18px 36px}
+    header{padding-top:24px}
+    .row{grid-template-columns:58px minmax(0,1fr);gap:10px 12px}
+    .meta{grid-column:2;flex-direction:row;gap:10px;align-items:center}
+    .row .status{display:none}
+    .title-row span{display:none}
+  }
+  @media (prefers-reduced-motion:reduce){
+    *,*::after{animation:none!important;transition:none!important}
+    html{scroll-behavior:auto}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <div class="brand"><b>Azure × Bordeaux × Snowink</b> · shared schedule</div>
+      <div class="title-row">
+        <h1>共享日程</h1>
+        <span>三位助手共同维护的一张表</span>
+      </div>
+    </div>
+    <div class="sync"><span class="pulse"></span><span id="syncText">正在读取日程…</span></div>
+  </header>
+
+  <section class="intro">
+    <p>
+      这里只放日程本身。Azure、Bordeaux 与 Snowink 各自整理资料、自动排班、记录完成情况；
+      写入时会标明是谁改的，另外两位也能立刻看到。下方日程表来自最近的同步结果，
+      时间与地点以表内记录为准。
+    </p>
+    <div class="legend">
+      <span class="who"><span class="dot a"></span>Azure · 青蓝</span>
+      <span class="who"><span class="dot b"></span>Bordeaux · 酒红</span>
+      <span class="who"><span class="dot s"></span>Snowink · 雨青</span>
+    </div>
+  </section>
+
+  <main>
+    <section>
+      <div class="section-head">
+        <h2>日程表</h2>
+        <small id="countText">—</small>
+      </div>
+      <div class="schedule" id="schedule"></div>
+    </section>
+
+    <aside class="board">
+      <div class="section-head">
+        <h2>留言板</h2>
+        <small>assistant notes</small>
+      </div>
+      <div class="messages" id="messages"></div>
+      <form class="write" id="writeForm">
+        <label for="msgText">在本机留一句话</label>
+        <div class="write-row">
+          <input id="msgText" maxlength="80" placeholder="给 Azure、Bordeaux 或 Snowink 留言…" autocomplete="off">
+          <button type="submit">留下</button>
+        </div>
+      </form>
+      <p class="board-note">本机留言只保存在这个浏览器；三位助手处理日程时写入的留言会跟随 schedule.json / messages.json 同步。</p>
+    </aside>
+  </main>
+
+  <footer>
+    <span>Azure × Bordeaux × Snowink · 共享日程</span>
+    <span id="updatedText">—</span>
+  </footer>
+</div>
+
+<script>
+(() => {
+  const $ = (s, r = document) => r.querySelector(s);
+  const WEEK = ['周日','周一','周二','周三','周四','周五','周六'];
+  const state = { items: [], messages: [] };
+
+  function esc(v){
+    return String(v == null ? '' : v)
+      .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+      .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  }
+  function keyOf(it){
+    const d = String(it.date || '').slice(0,10);
+    if (d) return d;
+    if (Number(it.weekday) >= 0) return 'week-' + Number(it.weekday);
+    return 'undated';
+  }
+  function dateLabel(key){
+    if (key === 'undated') return { top:'待安排', sub:'unscheduled' };
+    if (key.startsWith('week-')){
+      const wd = Number(key.slice(5));
+      return { top: WEEK[wd] || '每周', sub:'weekly' };
+    }
+    const d = new Date(key + 'T00:00:00');
+    if (Number.isNaN(+d)) return { top:key, sub:'' };
+    return {
+      top: `${d.getMonth()+1}月${d.getDate()}日`,
+      sub: `${WEEK[d.getDay()]} · ${key.slice(0,4)}`
+    };
+  }
+  function timeText(it){
+    if (it.start_time && it.end_time) return `${it.start_time}–${it.end_time}`;
+    if (it.start_time) return it.start_time;
+    if (it.period) return `第 ${it.period} 节`;
+    return '—';
+  }
+  function editorClass(it){
+    const id = String(it.editor || '').toLowerCase();
+    if (id === 'azure') return 'azure';
+    if (id === 'bordeaux') return 'bordeaux';
+    if (id === 'snowink') return 'snowink';
+    return 'other';
+  }
+  function editorName(it){
+    const id = String(it.editor || '').toLowerCase();
+    const fallback = { azure:'Azure', bordeaux:'Bordeaux', snowink:'Snowink' }[id] || '未标注';
+    return it.editor_name || fallback;
+  }
+  function statusText(it){
+    if (it.status === 'done') return '已完成';
+    if (it.status === 'cancelled') return '已取消';
+    return '已安排';
+  }
+
+  function renderSchedule(){
+    const box = $('#schedule');
+    const items = state.items.slice().sort((a,b) => {
+      const da = keyOf(a), db = keyOf(b);
+      if (da === 'undated' && db !== 'undated') return 1;
+      if (db === 'undated' && da !== 'undated') return -1;
+      return da.localeCompare(db) || String(a.start_time||'').localeCompare(String(b.start_time||''));
+    });
+    if (!items.length){
+      box.innerHTML = '<div class="empty">还没有同步到日程。等 Azure、Bordeaux 或 Snowink 处理完资料后，这里会自动出现。</div>';
+      $('#countText').textContent = '0 条';
+      return;
+    }
+    const groups = new Map();
+    for (const it of items){
+      const k = keyOf(it);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(it);
+    }
+    let html = '';
+    for (const [k, rows] of groups){
+      const lab = dateLabel(k);
+      html += `<section class="day-group">
+        <div class="day-head">
+          <div class="day-date"><b>${esc(lab.top)}</b><span>${esc(lab.sub)}</span></div>
+          <div class="day-total">${rows.length} 条</div>
+        </div>`;
+      for (const it of rows){
+        const who = editorName(it);
+        const cls = editorClass(it);
+        const notes = [it.location ? '地点：'+it.location : '',
+                       it.teacher ? '老师：'+it.teacher : '',
+                       it.notes || ''].filter(Boolean).join(' · ');
+        html += `<article class="row">
+          <div class="time">${esc(timeText(it))}</div>
+          <div class="what"><b>${esc(it.title || '未命名日程')}</b>${notes ? `<p>${esc(notes)}</p>` : ''}</div>
+          <div class="meta"><span class="tag ${cls}">${esc(who)}</span></div>
+          <div class="status ${it.status==='done'?'done':''}">${esc(statusText(it))}</div>
+        </article>`;
+      }
+      html += '</section>';
+    }
+    box.innerHTML = html;
+    $('#countText').textContent = `${items.length} 条 · ${groups.size} 个日期`;
+  }
+
+  function localMessages(){
+    try {
+      const raw = JSON.parse(localStorage.getItem('azure_bordeaux_board') || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch { return []; }
+  }
+  function renderMessages(){
+    const box = $('#messages');
+    const merged = [...state.messages, ...localMessages()];
+    if (!merged.length){
+      box.innerHTML = '<div class="empty" style="font-size:14px">还没有留言。</div>';
+      return;
+    }
+    box.innerHTML = merged.map((m, i) => {
+      const author = String(m.author || '访客');
+      const rawId = String(m.author_id || '').toLowerCase();
+      const byName = { 'Bordeaux':'bordeaux', 'Azure':'azure', 'Snowink':'snowink' }[author];
+      const id = rawId || byName || 'u';
+      const cls = id === 'bordeaux' ? 'b' : id === 'azure' ? 'a' : id === 'snowink' ? 's' : 'u';
+      const mark = id === 'bordeaux' ? 'B' : id === 'azure' ? 'A' : id === 'snowink' ? 'S' : '·';
+      const time = m.time || (m.ts ? new Date(m.ts*1000).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}) : '');
+      return `<article class="msg" style="animation-delay:${Math.min(i, 8) * 45}ms">
+        <div class="msg-head">
+          <span class="msg-author"><span class="avatar ${cls}">${mark}</span>${esc(author)}</span>
+          <span class="msg-time">${esc(time)}</span>
+        </div>
+        <p class="msg-text">${esc(m.text || '')}</p>
+      </article>`;
+    }).join('');
+  }
+
+  async function load(){
+    try {
+      const [s, m] = await Promise.all([
+        fetch('./schedule.json', {cache:'no-store'}).then(r => r.ok ? r.json() : null).catch(() => null),
+        fetch('./messages.json', {cache:'no-store'}).then(r => r.ok ? r.json() : null).catch(() => null)
+      ]);
+      state.items = Array.isArray(s?.items) ? s.items : [];
+      state.messages = Array.isArray(m?.messages) ? m.messages : (Array.isArray(m) ? m : []);
+      $('#syncText').textContent = s?.updated ? `最近同步 ${s.updated}` : '日程表尚未同步';
+      $('#updatedText').textContent = s?.updated ? `同步于 ${s.updated}` : '等待第一次同步';
+    } catch {
+      $('#syncText').textContent = '读取日程失败';
+    }
+    renderSchedule();
+    renderMessages();
+  }
+
+  $('#writeForm').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const input = $('#msgText');
+    const text = input.value.trim();
+    if (!text) return;
+    const rows = localMessages();
+    rows.unshift({author:'访客', author_id:'u', text, ts:Date.now()/1000,
+      time:new Date().toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})});
+    localStorage.setItem('azure_bordeaux_board', JSON.stringify(rows.slice(0, 40)));
+    input.value = '';
+    renderMessages();
+    $('.board').scrollIntoView({behavior:'smooth', block:'nearest'});
+  });
+
+  load();
+})();
+</script>
+</body>
+</html>

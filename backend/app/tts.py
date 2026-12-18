@@ -22,6 +22,9 @@
 - **多块，全是 RIFF**：各块 ``fmt `` 段必须一致，只取各块 ``data`` 段拼起来并重建一个 WAV 头；
 - **多块，全非 RIFF**（如 MP3）：直接字节拼接（MP3 帧拼接可播）。
 """
+# 【跨文件】上游：— ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import asyncio
 import threading
@@ -139,6 +142,13 @@ class TTSClient:
     """
 
     def __init__(self, cfg, http_client=None):
+        """装配 TTS 客户端：**不在构造期发任何请求**（关闭 / 系统语音模式要零开销）。
+
+        ``cfg`` 是后端配置对象（``tts_enabled`` / ``tts_mode`` / 各路端点都从它读）；
+        ``http_client`` 只为测试注入，注入的客户端由本对象负责关闭。
+        ``_cache`` 是音频 LRU（条数 32 / 8 MiB 双向淘汰，见 ``_remember``），
+        ``_lock`` 只保护「并发首用时自建客户端」这一小段，不包住合成本身。
+        """
         self.cfg = cfg
         self._client = http_client
         self._lock = threading.Lock()                            # 只为「并发首用时自建客户端」上锁

@@ -16,6 +16,9 @@
 - **空段逐字符不变**：``taste_note`` / ``strip_echo_question`` 在关闭、无内容时返回空串
   或原文；聊天提示词只在非空时追加。
 """
+# 【跨文件】上游：agent.py、agent_graph.py ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import math
 import re
@@ -44,6 +47,49 @@ BASELINE = {
     "novelty": 0.44,
     "liveliness": 0.30,
 }
+
+# v5.0.2：Bordeaux 的初始眼光与 Azure 略有区分——更偏爱明快、热闹、直白有趣的东西，
+# 对「安静 / 克制」的权重没那么高；仍然看重情绪与叙事，但更愿意被新鲜感打动。
+BASELINE_BORDEAUX = {
+    "mood": 0.80,
+    "craft": 0.66,
+    "structure": 0.56,
+    "gentleness": 0.72,
+    "story": 0.72,
+    "quiet": 0.38,
+    "novelty": 0.70,
+    "liveliness": 0.76,
+}
+
+# v5.0.9：Snowink 的初始眼光——温柔平淡、偏安静与含蓄；
+# 保留一点点对「小发现」的好奇（novelty 0.38：低于 Azure 的 0.44，更低于 Bordeaux 的 0.70），
+# 结构感比 Azure 略低（她不是棋上强势的人），热闹最低。
+BASELINE_SNOWINK = {
+    "mood": 0.78,
+    "craft": 0.70,
+    "structure": 0.66,
+    "gentleness": 0.86,
+    "story": 0.68,
+    "quiet": 0.80,
+    "novelty": 0.38,
+    "liveliness": 0.28,
+}
+
+
+def baseline_for(assistant="azure"):
+    """按助手返回初始八维审美基线。
+
+    **输入**：``assistant`` 助手 id（忽略大小写与空白；已知 ``bordeaux`` / ``snowink`` 用各自基线）。
+    **输出**：``BASELINE`` / ``BASELINE_BORDEAUX`` / ``BASELINE_SNOWINK`` 的**副本**，
+    调用方可随意改写而不污染全局常量。
+    **硬约束**：纯函数、零依赖；未知 / 空 id 一律回落 Azure 基线，不抛。
+    """
+    key = str(assistant or "").strip().lower()
+    if key == "bordeaux":
+        return dict(BASELINE_BORDEAUX)
+    if key == "snowink":
+        return dict(BASELINE_SNOWINK)
+    return dict(BASELINE)
 
 AXIS_MIN = 0.15
 AXIS_MAX = 0.95
@@ -95,7 +141,7 @@ _POS_WORDS = ("喜欢", "偏爱", "最爱", "中意", "迷人", "好看", "合�
               "打动", "欣赏", "舒服", "心动", "惊喜", "惊艳", "耐看")
 
 _PREF_QUESTION_RE = re.compile(
-    r"(你|您|azure|Azure|小蓝)[^。！？!?]{0,12}"
+    r"(你|您|azure|Azure|bordeaux|Bordeaux|小蓝)[^。！？!?]{0,12}"
     r"(最喜欢|最偏爱|偏爱|喜欢|中意|审美|眼缘|会选|选哪个|觉得哪个|怎么看|好看吗|美吗)",
     re.I)
 _PREF_TOPIC_RE = re.compile(
@@ -120,6 +166,7 @@ _GENERIC_OBJECT = {"东西", "事情", "感觉", "风格", "类型", "那种", "
 
 
 def _clamp(v, lo=AXIS_MIN, hi=AXIS_MAX):
+    """把轴值夹进 ``[lo, hi]``；转不出有限数的脏值返回 ``lo``（失败开放、不抛）。"""
     try:
         x = float(v)
     except (TypeError, ValueError, OverflowError):
@@ -129,24 +176,25 @@ def _clamp(v, lo=AXIS_MIN, hi=AXIS_MAX):
     return max(lo, min(hi, x))
 
 
-def default_state(now=None):
+def default_state(now=None, assistant="azure"):
     """初始审美状态（新进程 / 没有历史时）。"""
     return {
-        "axes": dict(BASELINE),
+        "axes": baseline_for(assistant),
         "works": [],
         "updated_ts": float(now or 0.0),
         "events": 0,
     }
 
 
-def sanitize(raw):
+def sanitize(raw, assistant="azure"):
     """把持久化 / 脏输入归一成安全状态：轴夹回区间、作品去重限量、未知丢弃。"""
     src = raw if isinstance(raw, dict) else {}
-    state = default_state()
+    state = default_state(assistant=assistant)
+    base_axes = baseline_for(assistant)
     axes = src.get("axes") if isinstance(src.get("axes"), dict) else {}
     out_axes = {}
     for key in AXES:
-        out_axes[key] = _clamp(axes.get(key, BASELINE[key]))
+        out_axes[key] = _clamp(axes.get(key, base_axes[key]))
     state["axes"] = out_axes
     works = src.get("works") if isinstance(src.get("works"), list) else []
     kept = []
@@ -192,6 +240,7 @@ def sanitize(raw):
 
 
 def _clean_text(text):
+    """把空白（含全角空格）折叠成单个空格并去首尾空白；``None`` 当空串。"""
     return re.sub(r"[\s\u3000]+", " ", str(text or "")).strip()
 
 
@@ -298,6 +347,13 @@ def _merge_work(state, name, owner, verdict, tags, now=None, hits=1):
 
 
 def _add_user_entry(state, name, verdict, tags, now=None, hits=1):
+    """记一条**玩家**偏好，``owner`` 固定为 ``"user"``，方向归一到 -1 / 0 / +1。
+
+    **输入**：``state`` 审美状态、``name`` 作品名、``verdict`` 原始方向（负数→-1、0→0、正数→+1）、
+    ``tags`` 维度标签。
+    **输出**：无返回值；是否真的写入由 ``_merge_work`` 决定（同一判断重复出现不重复记）。
+    **硬约束**：只写 ``owner="user"``，**不调用** ``_apply_axis``——玩家偏好不改变 Azure 的轴线。
+    """
     if verdict < 0:
         verdict = -1
     elif verdict <= 0:
@@ -356,11 +412,18 @@ def merge_user_evidence(state, history=None, player_text="", now=None):
 
 
 def _question_like(text):
+    """粗略判断一句话像不像问句：含中英文问号，或以「吗 / 呢 / 么」结尾。"""
     s = str(text or "").strip()
     return ("?" in s) or ("？" in s) or s.endswith(("吗", "呢", "么"))
 
 
 def _apply_axis(state, tags, verdict):
+    """按正 / 负判断微调若干审美维度，每次只挪 ``LEARN_RATE`` 那么多。
+
+    **输入**：``state`` 审美状态、``tags`` 维度键、``verdict`` +1 上调 / -1 下调 / 0 不动。
+    **输出**：无返回值，原地改写 ``state["axes"]``。
+    **硬约束**：未知维度跳过；每次只向 1 或向 0 靠 ``LEARN_RATE``，结果再夹回 ``[AXIS_MIN, AXIS_MAX]``。
+    """
     axes = state.get("axes") if isinstance(state.get("axes"), dict) else {}
     for tag in tags or []:
         if tag not in AXES:
@@ -443,6 +506,7 @@ def has_user_preference(state):
 
 
 def _names(state, owner, verdict=None, limit=4):
+    """取某位助手（或玩家）的作品名，可选只留某个判断方向，去重并限量返回。"""
     rows = []
     for item in (sanitize(state).get("works") or []):
         if item.get("owner") != owner:
@@ -456,6 +520,10 @@ def _names(state, owner, verdict=None, limit=4):
 
 
 def _axis_phrases(state):
+    """把当前轴线概括成提示词用词：``(偏爱的维度名, 不太偏爱的维度名)``。
+
+    维度值 ≥0.62 算偏重、≤0.38 算不怎么偏重；高维最多 4 个、低维最多 2 个，数值本身不外露。
+    """
     axes = sanitize(state).get("axes") or {}
     high = sorted(((v, AXES[k]) for k, v in axes.items() if v >= 0.62),
                   key=lambda x: -x[0])
@@ -555,7 +623,7 @@ def needs_taste_retry(reply, player_text=""):
 
 def retry_prompt():
     """偏好题重答用的系统提示（不进台词、不显示给玩家）。"""
-    return ("（系统提示：这是问 Azure 自己的审美偏好，不是在让 Azure 推荐热门作品。"
+    return ("（系统提示：这是问**你自己**的审美偏好，不是在让你推荐热门作品。"
             "请先用你自己的想法说清判断标准，再给具体例子；严禁用「很火 / 很多人玩 / "
             "销量高 / 大家都在玩」当理由；没亲自接触过的作品要说没接触过，不要假装玩过；"
             "不知道具体作品就给类型或特征，不要硬编名字；对方已经说过的偏好要接住，"

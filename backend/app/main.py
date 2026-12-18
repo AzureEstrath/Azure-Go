@@ -52,12 +52,18 @@
 REST 应答统一返回 {"ok": bool, "state": <棋盘快照>}：命令是否被接受由 ok/busy 判断，
 台词等内容一律经由 WS 事件送达（音画同步由客户端本地完成）。
 """
+# 【跨文件】上游：— ｜ 下游：actions.py、association.py、auto_plan.py、config.py 等 20 个 ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 from contextlib import asynccontextmanager
 
 import asyncio
+import os
+import socket
 import sys
 import time
+import urllib.parse
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
@@ -65,8 +71,10 @@ from fastapi.responses import JSONResponse, Response
 from . import actions
 from . import association as association_mod
 from . import auto_plan
+from . import boardgame
 from . import config as config_mod
-from . import coords, events, lanes, persona, prompts, sgf
+from . import coords, events, lanes, persona, prompts, sgf, speech_text
+from . import cross_assistant as cross_mod
 from . import exam_plan
 from . import file_service
 from . import full_review
@@ -74,6 +82,7 @@ from . import knowledge as knowledge_mod
 from . import schedule as schedule_mod
 from . import schedule_chat
 from . import schedule_learning
+from . import schedule_export
 from .agent import AzureAgent
 from .engine import KataGoEngine
 from .game_store import GameStore
@@ -82,7 +91,7 @@ from .life import LifeStore
 from .llm import LLMClient
 from .memory_service import MemoryService
 from .profile_store import ProfileStore
-from .tts import TTSClient
+from .tts import TTSClient, TTS_MODES
 from .tts_aliyun import AliyunTTSClient, is_aliyun_mode
 
 
@@ -126,12 +135,14 @@ REPLAN_COOLDOWN_SEC = 900.0    # 两次自动重排至少间隔 15 分钟
 def _schedule_cfg(cfg):
     """自动排班 / 提醒的配置快照（脏值退回与 auto_plan 一致的默认）。"""
     def _i(v, d, lo, hi):
+        """整数配置项：转不出来退回默认 ``d``，成功则夹到 ``[lo, hi]``（配置只能收紧）。"""
         try:
             return max(lo, min(hi, int(v)))
         except (TypeError, ValueError):
             return d
 
     def _f(v, d, lo, hi):
+        """浮点配置项：同 ``_i``，另外吞掉 ``OverflowError``（``inf`` 之类）。"""
         try:
             return max(lo, min(hi, float(v)))
         except (TypeError, ValueError, OverflowError):
@@ -397,6 +408,7 @@ async def _capture_chat_schedule(app, cfg, agent, text):
         app.state.chat_capture_lock = lock
     async with lock:
         now = time.time()
+        print("[Schedule] 开始判断：%s" % str(text or "")[:30])
         context = _recent_chat_text(agent)
         # v4.2.7：先看「这句话是不是在取消已有的日程」——规则匹配现有标题，
         # 拿不准才让 LLM 结合最近对话判断；课程等固定项不在这里取消。
@@ -440,10 +452,12 @@ async def _capture_chat_schedule(app, cfg, agent, text):
             # 让「活动是参加心理课」写回同一条占位日程，而不是另建一条。
             items = await schedule_chat.extract(
                 llm, text, now=now, context_text=context,
-                candidates=schedule_chat.refine_candidates(candidates, now=now))
+                candidates=schedule_chat.refine_candidates(candidates, now=now),
+                assistant_name=cfg.assistant_name)
         except Exception as e:              # noqa: BLE001 —— 判断失败只打日志
             print("[Schedule] 聊天日程判断异常（已忽略）：%s" % e)
             return
+        print("[Schedule] 抽取结果 %d 条" % len(items or []))
         if not items:
             return
         try:
@@ -451,6 +465,7 @@ async def _capture_chat_schedule(app, cfg, agent, text):
         except Exception as e:              # noqa: BLE001
             print("[Schedule] 聊天日程写入失败（已忽略）：%s" % e)
             return
+        print("[Schedule] 写入 %d 条" % len(saved or []))
         if not saved:
             return
         # 只有「没有明确时刻」的条目才需要排班；已约定 15:00 的会议不该顺带扰动其他任务。
@@ -483,8 +498,19 @@ async def _capture_chat_schedule(app, cfg, agent, text):
                 agent._emit(events.message(events.AI_SCHEDULE, line))
             except Exception as e:          # noqa: BLE001
                 print("[Schedule] 聊天排程补充发送失败（已忽略）：%s" % e)
+        # v5.1.2：聊天抽到的日程也要刷新网页——之前只落库 + 发 ai_schedule，
+        # schedule.json 一直停在旧内容，网页上看起来就是「整理不出日程」。
+        # 注意：本函数在 create_app 之外，不能直接调闭包 _sync_public_site，走 app.state 注入。
+        sync_public = getattr(app.state, "sync_public_site", None)
+        if callable(sync_public):
+            sync_public("plan", {"count": len(rows)})
         # v4.7.0：新考试条目 → Azure 自己排一组复习（owner=azure，可整组取消）。
-        await _run_exam_plans(app, life, cfg, rows, now=now)
+        try:
+            await _run_exam_plans(app, life, cfg, rows, now=now)
+        except Exception as e:              # noqa: BLE001 —— 规划失败不拖累已写入的日程
+            print("[Schedule] 考试复习规划失败（已忽略）：%s" % e)
+        if callable(sync_public):
+            sync_public("plan", {"count": len(rows)})
 
 
 def _harden_stdout() -> None:
@@ -519,6 +545,7 @@ async def _schedule_reminder_loop(app, cfg):
     """
     last_archive = 0.0
     last_clean = 0.0
+    last_memory_maint = 0.0
     last_plan_check = 0.0
     last_plan_ts = 0.0
     last_plan_sig = None
@@ -539,6 +566,16 @@ async def _schedule_reminder_loop(app, cfg):
                 keep = max(1, int(getattr(cfg, "schedule_retention_days", 30) or 30))
                 await asyncio.to_thread(life.cleanup_schedule, keep, False, now)
                 last_clean = now
+            # v5.1.7：Dream 维护（每 6 小时）——遗忘衰减只休眠、不物理删除。
+            if now - last_memory_maint >= 21600.0:
+                mem = getattr(app.state, "memory", None)
+                maint = getattr(mem, "maintain", None)
+                if callable(maint):
+                    info = await asyncio.to_thread(maint, now)
+                    if isinstance(info, dict) and int(info.get("dormant") or 0) > 0:
+                        print("[Memory] Dream 维护：%d 条情景转入 dormant"
+                              % int(info.get("dormant") or 0))
+                last_memory_maint = now
         except Exception as e:              # noqa: BLE001
             print("[Schedule] 自动留档 / 清理失败（已忽略）：%s" % e)
         if bool(getattr(agent, "busy", False)):
@@ -598,6 +635,65 @@ async def _schedule_reminder_loop(app, cfg):
 PROFILE_SOURCE_GAMES = 20
 
 
+def _local_llm_port(cfg) -> int:
+    """本机聊天 LLM 的端口；云端地址 / 解析失败返回 0（不参与自动重拉）。"""
+    from urllib.parse import urlparse
+    try:
+        u = urlparse(str(getattr(cfg, "llm_base_url", "") or ""))
+        if (u.hostname or "").lower() not in ("127.0.0.1", "localhost", "::1"):
+            return 0
+        return int(u.port or (443 if u.scheme == "https" else 80))
+    except Exception:                       # noqa: BLE001
+        return 0
+
+
+def _llm_port_open(port: int, timeout: float = 0.5) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=timeout):
+            return True
+    except Exception:                       # noqa: BLE001
+        return False
+
+
+def _spawn_llm_starter(port: int) -> bool:
+    """拉起仓库内 ``tools/start_llm_server.py``（自带锁 + 重试，重复调用幂等）。"""
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    starter = os.path.join(root, "tools", "start_llm_server.py")
+    if not os.path.isfile(starter):
+        return False
+    try:
+        subprocess.Popen(
+            [sys.executable, starter, "--port", str(port), "--threads", "16"],
+            cwd=root, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except Exception as e:                  # noqa: BLE001
+        print("[LLM] 自动重拉失败（已忽略）：%s" % e)
+        return False
+
+
+async def _llm_guard_loop(app, cfg):
+    """v5.1.1：本地 llama-server 掉线看护（只在 8000 主后端跑，避免三份重复拉）。
+
+    ROCm 偶发 `unspecified launch failure` 会把 8080 进程带走；聊天侧已经做了
+    0.35 秒快拦，这里负责在后台把它重新拉起来，恢复后下一次聊天自动可用。
+    """
+    port = _local_llm_port(cfg)
+    if port <= 0:
+        return
+    last_try = 0.0
+    while True:
+        await asyncio.sleep(20)
+        if _llm_port_open(port):
+            continue
+        if time.monotonic() - last_try < 60:
+            continue
+        last_try = time.monotonic()
+        if _spawn_llm_starter(port):
+            print("[LLM] 检测到 %d 端口掉线，已触发后台重拉" % port)
+
+
 def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=True, memory=None,
                game_store=None, life=None, knowledge=None):
     """构造应用；测试可注入 stub 引擎/LLM/agent/memory/tts/game_store（autostart=False 跳过引擎启动）。
@@ -615,6 +711,16 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        """应用生命周期：装配全部子服务 → 绑定 ``app.state`` → 等 KataGo 就绪 → 退出时收口。
+
+        **装配顺序有依赖**：``prompts.configure(cfg)`` 必须最先（两位助手的人设 / 铁律都在那一刻定），
+        然后才是记忆 / 生命时间线 / 近况 / TTS / 定式计数 / 画像 / 棋谱库 / agent。
+        **跨文件**：``AzureAgent`` / ``MemoryService`` / ``LifeStore`` / ``TTSClient`` /
+        ``JosekiProgress`` / ``ProfileStore`` / ``GameStore`` / ``CrossAssistantService``。
+        **硬约束**：① ``autostart=False``（测试装配）时不碰真实 ``data/*.db``；
+        ② 退出时取消 ``cross_tasks`` / ``chat_capture_tasks`` 并关库、关 httpx——漏掉会留孤儿任务；
+        ③ 引擎探活最长等 180 秒，**期间不绑端口**（看起来像「没起来」是正常的）。
+        """
         prompts.configure(cfg)
         # 长期记忆：显式注入优先；默认关闭时零开销（不建库、不调接口）
         mem = memory if memory is not None else MemoryService(cfg)
@@ -623,6 +729,25 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
         # autostart=False 是测试装配：未显式注入就不碰真实 data/life.db，保持门卫零副作用。
         life_store = life if life is not None else (LifeStore(cfg.life_db_path) if autostart else None)
         app.state.life = life_store
+        # 另一位助手的近况（v4.8.0）：空闲时只读对方的元数据并写进自己的记忆。
+        # 测试装配（autostart=False）默认关闭，保持门卫零副作用；显式注入 memory 时仍可用。
+        app.state.cross = cross_mod.CrossAssistantService(
+            cfg, mem, enabled=bool(getattr(cfg, "cross_assistant_enabled", True) and autostart))
+        app.state.cross_tasks = set()
+
+        async def _bootstrap_cross() -> None:
+            """启动后台先观察一次对方的元数据：不用等玩家先闲聊，模型就能知道对方存在 / 近况。"""
+            await asyncio.sleep(1.5)
+            try:
+                await app.state.cross.maybe_observe("startup")
+            except Exception as e:              # noqa: BLE001 —— 近况观察绝不影响启动
+                print("[Cross] 启动观察失败（已忽略）：%s" % e)
+
+        if app.state.cross.enabled:
+            _cross_boot = asyncio.create_task(_bootstrap_cross())
+            app.state.cross_tasks.add(_cross_boot)
+            _cross_boot.add_done_callback(
+                lambda t: app.state.cross_tasks.discard(t))
         # 聊天排程的后台判断（v4.2.0）：单用户场景用一把锁串行；退出时一并取消。
         app.state.chat_capture_lock = asyncio.Lock()
         app.state.chat_capture_tasks = set()
@@ -631,7 +756,7 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
         app.state.tts = tts_client
         # 定式族计数（T5）：**无条件装配**、不设开关（设计 §8.4）；构造期不碰磁盘——
         # 库目录 / 库文件只在真正 bump 时才按需创建（tick 只读时连目录都不建）。
-        joseki_progress = JosekiProgress()
+        joseki_progress = JosekiProgress(getattr(cfg, "joseki_db_path", ""))
         app.state.joseki_progress = joseki_progress
         # 玩家棋风画像（v3.9.0）：**无条件装配**——构造期不碰磁盘、库按需懒建 ⇒ 关着时零开销；
         # 与 `memory.db` **解耦**（不读 `memory_enabled`，设计 §五 I）。**写入只在 `summarize()`
@@ -672,6 +797,8 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
                                          life=life_store)
             app.state.agent.profile_store = profile_store   # v3.9.0：画像库无条件接上（懒建库、零开销）
             app.state.agent.game_store = gstore             # v3.11.5：棋谱库同样无条件接上（懒建库）
+            app.state.agent.cross_assistant_enabled = bool(
+                getattr(cfg, "cross_assistant_enabled", True) and autostart)
             app.state.agent.player_name = cfg.prompt_user_name
             app.state.agent.pet_chat_tts_prebuilt = bool(cfg.pet_chat_tts_prebuilt)
             app.state.agent.pet_chat_think_level = int(cfg.pet_chat_think_level)
@@ -687,6 +814,8 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
         else:
             app.state.agent = agent
             app.state.agent.memory = mem         # 注入的 agent 也接上同一个实例（显式 memory= 优先）
+            app.state.agent.cross_assistant_enabled = bool(
+                getattr(cfg, "cross_assistant_enabled", True) and autostart)
             app.state.agent.tts = tts_client     # 注入的 agent 同样接上（显式 tts= 优先）
             app.state.agent.joseki_progress = joseki_progress   # T5：注入的 agent 也接上同一个实例
             app.state.agent.life = life_store    # P0：注入的 agent 也接上同一条生命时间线（None ⇒ 不启用）
@@ -739,7 +868,18 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
                 getattr(cfg, "schedule_reminder_enabled", True)):
             reminder_task = asyncio.create_task(_schedule_reminder_loop(app, cfg))
         app.state.reminder_task = reminder_task
+        # v5.1.1：主后端（8000）负责本机 LLM 掉线看护；测试装配不起。
+        llm_guard_task = None
+        if autostart and os.environ.get("COMPASSISTANT_PORT", "8000") == "8000":
+            llm_guard_task = asyncio.create_task(_llm_guard_loop(app, cfg))
+        app.state.llm_guard_task = llm_guard_task
         yield
+        if llm_guard_task is not None:
+            llm_guard_task.cancel()
+            try:
+                await llm_guard_task
+            except asyncio.CancelledError:
+                pass
         if reminder_task is not None:
             reminder_task.cancel()
             try:
@@ -750,6 +890,14 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
         for task in list(getattr(app.state, "chat_capture_tasks", set()) or []):
             task.cancel()
         for task in list(getattr(app.state, "chat_capture_tasks", set()) or []):
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):   # noqa: BLE001
+                pass
+        # 另一位助手的近况观察同样是后台任务：退出前取消，别让它往关闭中的库写。
+        for task in list(getattr(app.state, "cross_tasks", set()) or []):
+            task.cancel()
+        for task in list(getattr(app.state, "cross_tasks", set()) or []):
             try:
                 await task
             except (asyncio.CancelledError, Exception):   # noqa: BLE001
@@ -766,13 +914,34 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
             await app.state.agent.katago.shutdown()
             await app.state.agent.llm.close()
 
-    app = FastAPI(title="Azure 后端", lifespan=lifespan)
+    app = FastAPI(title="%s 后端" % cfg.assistant_name, lifespan=lifespan)
+    app.state.cfg = cfg                      # 启动日志 / 调试读当前助手身份（create_app 内的 cfg 不外泄）
     file_scan_lock = asyncio.Lock()          # 资料扫描是长任务：同一时刻只允许一批
 
+    def _schedule_cross(trigger: str) -> None:
+        """空闲时后台观察另一位助手；不占 busy、不阻塞响应、失败只打日志。"""
+        svc = getattr(app.state, "cross", None)
+        if svc is None or not bool(getattr(svc, "enabled", False)):
+            return
+        try:
+            task = asyncio.create_task(svc.maybe_observe(str(trigger or "idle")))
+            tasks = getattr(app.state, "cross_tasks", None)
+            if tasks is not None:
+                tasks.add(task)
+                task.add_done_callback(lambda t: tasks.discard(t))
+        except Exception as e:              # noqa: BLE001 —— 近况观察绝不影响任何端点
+            print("[Cross] 后台任务创建失败（已忽略）：%s" % e)
+
     def a():
+        """取当前 agent 的快捷方式（**唯一实例**，测试也会替换 ``app.state.agent``）。"""
         return app.state.agent
 
     def ok():
+        """REST 统一应答：``{"ok": true, "busy": …, "state": <权威快照>}``。
+
+        **硬约束**：所有命令型端点都回这个形状——前端据 ``busy`` 决定锁不锁棋盘，
+        据 ``state`` 重同步；台词一律走 WS，不放进应答。
+        """
         s = a()
         return {"ok": True, "busy": s.busy, "state": s.st.payload()}
 
@@ -790,18 +959,72 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
         except Exception:                       # noqa: BLE001
             return 0
 
+    def _llm_alive(s) -> bool:
+        """LLM 是否可达（缓存 15 秒）：本机只做 TCP 探活，云端走轻量 ``GET /models``。
+
+        健康检查每几秒就会被前端 / dev_local 轮询一次；本机 llama-server 单槽位，
+        直接请求 ``/v1/models`` 会和聊天抢槽位，所以仍只回答「8080 有没有人听着」。
+        v6.0.5 API 版：云端地址没有本机端口语义，改用 ``GET /models`` + 鉴权头验证
+        「网络通 + Key 可用」（失败/401 报 false，前端会提示模型未就绪）。
+        """
+        now = time.time()
+        cache = getattr(app.state, "llm_probe", None)
+        if isinstance(cache, dict) and now - float(cache.get("ts", 0) or 0) < 15.0:
+            return bool(cache.get("ok"))
+        ok = False
+        try:
+            parsed = urllib.parse.urlparse(str(getattr(s.llm, "base_url", "") or ""))
+            host = (parsed.hostname or "127.0.0.1").lower()
+            if host in ("127.0.0.1", "localhost", "::1"):
+                port = int(parsed.port or (443 if parsed.scheme == "https" else 80))
+                with socket.create_connection((host, port), timeout=0.4):
+                    ok = True
+            else:
+                import urllib.error
+                import urllib.request
+                headers = {}
+                key = str(getattr(s.llm, "api_key", "") or "").strip()
+                if key:
+                    headers["Authorization"] = "Bearer " + key
+                url = str(getattr(s.llm, "base_url", "") or "").rstrip("/") + "/models"
+                req = urllib.request.Request(url, headers=headers)
+                try:
+                    with urllib.request.urlopen(req, timeout=2.0) as resp:
+                        ok = 200 <= int(resp.status) < 300
+                except urllib.error.HTTPError as he:
+                    # 401/403=鉴权失败明确不可用；404=服务可达但未实现 /models（部分兼容网关），仍算可用
+                    ok = int(he.code) == 404
+        except Exception:                       # noqa: BLE001 —— 探活失败就是「没起来 / 不可用」
+            ok = False
+        app.state.llm_probe = {"ts": now, "ok": ok}
+        return ok
+
     @app.get("/api/health")
     async def health():
+        """健康面（前端 / dev_local 轮询）：**只读、绝不 500、绝不占生成槽位**。
+
+        **输出**：``assistant`` 身份、``katago_dead`` / ``katago_error``（成对读：前者＝引擎没了，
+        后者＝最近一次可恢复错误）、``llm_ok``（TCP 探活，缓存 15 秒）、``memory_rows``、
+        ``knowledge_available``。
+        **硬约束**：本机 ``llm_ok`` **只做 TCP 探活**——不许改成请求 ``/v1/models``（会抢单槽位模型，
+        让聊天排队几十秒）；云端地址才用轻量 GET /models 验证鉴权与连通；``katago_url`` 报的是
+        **配置值**（不读引擎实例，测试 stub 没有 ``url``）。
+        """
         s = a()
         ks = getattr(app.state, "knowledge", None)
         return {
             "ok": True,
+            "assistant": cfg.assistant_id,
+            "assistant_name": cfg.assistant_name,
             "katago_dead": s.katago.is_dead(),
             "katago_error": s.katago.last_error(),
             # 报的是**配置值**：留空时客户端会回退到 DEFAULT_URL（http://127.0.0.1:8100），
             # 故可能与引擎实例实际连的地址不同；这里不读引擎实例（测试注入的 stub 没有 .url）。
             "katago_url": cfg.katago_url,
             "llm_url": s.llm.base_url,
+            # v5.0.3：LLM 端口在不在听。前端据此把「模型没起来」和「模型在忙」分开提示——
+            # 只靠 WS 连上并不能说明聊天可用（实机故障：后端在线、聊天一直回兜底台词）。
+            "llm_ok": _llm_alive(s),
             "memory_rows": memory_rows(),
             # v4.6.0：知识查证是否真的可用（没配 token / cookie 时为 false，零请求）
             "knowledge_available": bool(getattr(ks, "available", False)),
@@ -814,6 +1037,10 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
 
     @app.get("/api/state")
     async def get_state():
+        """当前棋盘权威快照（退出复盘 / WS 重连后前端用它拉回真实局面）。
+
+        **输出**：与 WS ``state`` 事件同构的 ``payload()``（不含 ``ok`` 包装）。
+        """
         return a().st.payload()
 
     @app.get("/api/profile")
@@ -854,6 +1081,13 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
 
     @app.post("/api/move")
     async def move(body: dict):
+        """玩家落子：``{x, y}``（内部坐标）→ 交给 ``agent.player_move``。
+
+        **拒绝顺序固定**：① ``review_gate()``（复盘模式，先于 busy，回 ``{"ok":false,"error":"复盘模式中"}``）
+        → ② ``busy``（回 ``{"ok":false,"busy":true,…}``）→ ③ 坐标越界（回 ok=false，不推事件）。
+        **硬约束**：时间感知的打点**不在这里**——被拒的落子（自杀 / 打劫 / 占点）不能污染
+        ``move_ts_list``，采集点在 ``agent.player_move`` 的合法性判定之后。
+        """
         s = a()
         denied = review_gate()                  # 复盘先于 busy（V6）
         if denied is not None:
@@ -872,6 +1106,7 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
 
     @app.post("/api/hint")
     async def hint():
+        """💡 方向性提示（不直接报坐标）：拒绝顺序同 ``/api/move``（复盘 → busy）。"""
         s = a()
         denied = review_gate()                  # 复盘先于 busy（V6）
         if denied is not None:
@@ -883,6 +1118,7 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
 
     @app.post("/api/analyze")
     async def analyze():
+        """局面分析（以她执白的视角解读）：拒绝顺序同 ``/api/move``。"""
         s = a()
         denied = review_gate()                  # 复盘先于 busy（V6）
         if denied is not None:
@@ -894,6 +1130,14 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
 
     @app.post("/api/chat")
     async def chat(body: dict):
+        """自由聊天：``{text, mode?}``（``mode`` 缺省 ``game``，桌宠传 ``pet``）。
+
+        **跨文件**：``agent.chat`` 跑 ``PHASE_CHAT`` 图；回包**之后**才起三个后台任务——
+        日程判断 ``_start_chat_schedule``、知识查证 ``_start_chat_knowledge``、近况观察
+        ``_schedule_cross``。三者都不占 ``busy``、不拖慢这条 HTTP 回包。
+        **硬约束**：拒绝顺序同 ``/api/move``（复盘 → busy）；后台任务必须登记进
+        ``chat_capture_tasks`` / ``cross_tasks`` 以便退出时统一取消。
+        """
         s = a()
         denied = review_gate()                  # 复盘先于 busy（V6）
         if denied is not None:
@@ -906,6 +1150,8 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
         _start_chat_schedule(app, cfg, s, text)
         # v4.6.0：明确的知识问句同样在后台查证，不占 busy、不拖慢回包。
         _start_chat_knowledge(app, s, text)
+        # 聊完在后台看一眼另一位助手的近况；冷却 / 指纹去重保证不会反复写记忆。
+        _schedule_cross("chat")
         return ok()
 
     @app.get("/api/chat/history")
@@ -927,8 +1173,9 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
         # 出口统一转成人话，桌宠 / 围棋的聊天面板都不再显示 `[` 或字段名。
         for it in items:
             if isinstance(it, dict):
-                it["reply_text"] = actions.naturalize(it.get("reply_text", ""))
-        return {"ok": True, "items": items}
+                clean = speech_text.strip_markers(actions.naturalize(it.get("reply_text", "")))
+                it["reply_text"] = clean
+        return {"ok": True, "assistant": cfg.assistant_id, "items": items}
 
     @app.post("/api/knowledge/search")
     async def knowledge_search(body: dict = None):
@@ -967,6 +1214,10 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
 
     @app.post("/api/summarize")
     async def summarize(body: dict):
+        """对局总结 ``{note?}``（本局唯一的落盘口）：busy 时拒绝，其余交给 ``agent.summarize``。
+
+        **硬约束**：这里**只**做 busy 判定——复盘模式**不拦**总结（局后归档仍应发生）。
+        """
         s = a()
         if s.busy:
             return {"ok": False, "busy": True, "state": s.st.payload()}
@@ -975,6 +1226,10 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
 
     @app.post("/api/undo")
     async def undo(body: dict):
+        """俗手回档 ``{turn}``：``turn`` 是 ``snapshots`` 的下标（脏值退 -1 → 被拒）。
+
+        ``agent.undo`` 是**同步**方法（会就地推事件、开新一代）；这里不 await 任何 IO。
+        """
         s = a()
         if s.busy:
             return {"ok": False, "busy": True, "state": s.st.payload()}
@@ -983,6 +1238,10 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
 
     @app.post("/api/reset")
     async def reset(body: dict = None):
+        """重开一局；``{"silent": true}`` 时不发那句「嗯~ 重新来吧...」（主界面进对局用）。
+
+        **硬约束**：busy 时拒绝——在途回合还在写状态，此时清盘会让它的写入落到新局上。
+        """
         s = a()
         if s.busy:
             return {"ok": False, "busy": True, "state": s.st.payload()}
@@ -992,6 +1251,19 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
 
     @app.post("/api/config")
     async def set_config(body: dict):
+        """运行期设置热切换（**不重启后端、不丢棋局**）：逐字段检查、脏值一律保留原值。
+
+        覆盖：``allow_pass`` / ``limit_len`` / ``reply_style`` / ``think_mode`` / ``joseki_*`` /
+        ``emotion_drift`` / ``drift_*`` / ``pv_max_drop`` / ``chat_digest_llm`` /
+        ``pet_chat_*`` / ``tools_enabled`` / ``tts_*`` / ``profile_enabled`` / ``time_aware_enabled`` /
+        ``cross_assistant_enabled`` / ``persona_*`` / ``adaptive_*``。
+        **硬约束**：① **布尔开关只认 JSON 的 true/false**（字符串 "false" 是脏值，不得当真值）；
+        ② 数值字段成功才写、失败保留原值，绝不把端点打成 500；
+        ③ ``drift_max`` 先夹到 ``DRIFT_MAX_LIMIT``（**不是 1.0**）、``drift_base`` 再夹到
+        ``[0, drift_max]``，顺序不能反；④ 改 ``think_mode`` 要同时改 ``llm`` 与进程内 ``cfg``
+        （落盘由客户端负责）；⑤ 朗读开关必须**同时**改 ``cfg`` 与 TTS 客户端的 ``cfg``，
+        否则后端会继续合成、继续发 ``speech``。
+        """
         s = a()
         if "allow_pass" in body:
             s.set_allow_pass(bool(body["allow_pass"]))
@@ -1060,6 +1332,20 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
                 pass
         if "tools_enabled" in body:             # 发言侧工具开关：开启后她才会在提示/落子宣告里查资料
             s.tools_enabled = bool(body["tools_enabled"])
+        if "tts_enabled" in body:               # v5.0.2：朗读热切换——关闭时后端零合成、不发 speech
+            v = body["tts_enabled"]
+            if isinstance(v, bool):
+                cfg.tts_enabled = v
+                t = getattr(app.state, "tts", None) or getattr(s, "tts", None)
+                if t is not None and hasattr(t, "cfg"):
+                    t.cfg.tts_enabled = v
+        if "tts_mode" in body:                  # 朗读方式热切换（system / local / openai / aliyun）
+            v = str(body["tts_mode"] or "").strip().lower()
+            if v in TTS_MODES:
+                cfg.tts_mode = v
+                t = getattr(app.state, "tts", None) or getattr(s, "tts", None)
+                if t is not None and hasattr(t, "cfg"):
+                    t.cfg.tts_mode = v
         if "tts_local_voice" in body:           # 本地音色：只改后端内存里的 TTS 配置，不重启、不丢棋局
             v = body.get("tts_local_voice")
             if isinstance(v, str):              # 非字符串是脏值：保留原值
@@ -1075,6 +1361,16 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
             v = body["time_aware_enabled"]      # 与 `emotion_drift` / `chat_digest_llm` 同一口径
             if isinstance(v, bool):
                 s.time_aware_enabled = v
+        if "cross_assistant_enabled" in body:   # 另一位助手近况（v4.8.0）：默认开
+            v = body["cross_assistant_enabled"] # 只认 JSON true/false；脏值保留原值
+            if isinstance(v, bool):
+                s.cross_assistant_enabled = v
+                mem_live = getattr(s, "memory", None)
+                if mem_live is not None:
+                    mem_live.cross_assistant_enabled = v
+                svc = getattr(app.state, "cross", None)
+                if svc is not None:
+                    svc.set_enabled(v)
         if "persona_enabled" in body:           # 「人格化」开关（默认开）：关着＝提示词逐字符不变
             v = body["persona_enabled"]
             if isinstance(v, bool):
@@ -1114,16 +1410,26 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
 
     @app.post("/api/reveal")
     async def reveal():
+        """由客户端在「落子宣告」的语音**开始播放**时调用：把待揭示的那一手真正画上棋盘。
+
+        **硬约束**：揭示时机不许改——它由前端播放语音触发，不是后端合成完成时。
+        没有待揭示的手时是空操作（``reveal_move`` 自己判）。
+        """
         a().reveal_move()
         return ok()
 
     @app.post("/api/interaction")
     async def interaction(body: dict):
+        """玩家亲密互动 ``{what}``（摸头等）：同步方法，只改情绪 / 惯性并推事件，不跑编排图。"""
         a().player_interaction(str(body.get("what", "")))
         return ok()
 
     @app.post("/api/idle")
     async def idle(body: dict | None = None):
+        """闲置搭话 ``{mode?}``：拒绝顺序同 ``/api/move``，但**她自己不置 busy**（不锁棋盘）。
+
+        回包后 ``_schedule_cross("idle")`` 在后台看一眼另一位助手的近况。
+        """
         s = a()
         denied = review_gate()                  # 复盘先于 busy（V6）
         if denied is not None:
@@ -1131,10 +1437,16 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
         if s.busy:
             return {"ok": False, "busy": True, "state": s.st.payload()}
         await s.idle_remark(str((body or {}).get("mode", "game")))
+        _schedule_cross("idle")
         return ok()
 
     @app.post("/api/peer")
     async def peer(body: dict):
+        """窥屏搭话 ``{fg_title, ocr, vlm}``：屏幕内容是**不可信输入**，只当「看到什么」的参考。
+
+        **硬约束**：隐私判定（密码 / 聊天 / 支付 / 手机号 / 邮箱）在 ``persona.is_private_text``，
+        命中就整屏内容不进提示词、台词也不复述；客户端长时间无操作才会调用它。
+        """
         s = a()
         denied = review_gate()                  # 复盘先于 busy（V6）
         if denied is not None:
@@ -1145,11 +1457,18 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
             "fg_title": body.get("fg_title", ""),
             "ocr": body.get("ocr", ""),
             "vlm": body.get("vlm", ""),
+            "fast": bool(body.get("fast", False)),
         }, str(body.get("mode", "game")))
+        _schedule_cross("peer")
         return ok()
 
     @app.post("/api/mood/tick")
     async def mood_tick():
+        """情绪心跳：让三维值按时间常数向基线回落（前端定时调用）。
+
+        **硬约束**：复盘模式下 ``agent.tick_mood`` 直接返回（不衰减、不发 ``mood``）——
+        静音是复盘模式的硬规则之一。
+        """
         a().tick_mood()
         return ok()
 
@@ -1206,7 +1525,7 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
         """
         s = a()
         if s.busy:
-            return {"ok": False, "busy": True, "error": "Azure 正在对局或聊天，稍后再处理资料"}
+            return {"ok": False, "busy": True, "error": "%s 正在对局或聊天，稍后再处理资料" % cfg.assistant_name}
         if file_scan_lock.locked():
             return {"ok": False, "busy": True, "error": "上一批资料还在处理中"}
         async with file_scan_lock:
@@ -1289,6 +1608,16 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
             exam_info = {"groups": [], "items": [], "asked_scope": False}
             if life_store is not None and saved:
                 exam_info = await _run_exam_plans(app, life_store, cfg, saved, now=time.time())
+            files_n = len([f for f in scan.get("files", []) if isinstance(f, dict)])
+            if life_store is not None and files_n > 0:
+                # 另一位助手只看到「处理过几次资料」这类元数据，不写文件名或 OCR 正文。
+                try:
+                    await asyncio.to_thread(
+                        life_store.touch, "files", source="scan",
+                        summary="处理了 %d 份资料" % files_n, meta={"count": files_n})
+                except Exception as e:      # noqa: BLE001 —— 元数据事件失败不影响扫描结果
+                    print("[Cross] 资料处理事件写入失败（已忽略）：%s" % e)
+            _sync_public_site("scan", {"count": len(saved)})
             return {"ok": True, "folder": scan.get("folder", ""),
                     "files": _public_file_list(scan),
                     "items": auto_plan.decorate_items(
@@ -1311,17 +1640,215 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
             })
         return out
 
-    def _schedule_payload(limit=50, include_archived=False):
-        store = getattr(app.state, "life", None)
-        if store is None:
+    def _schedule_shared_items(limit=50, include_archived=False):
+        """三位助手的日程**合并成一张表**。
+
+        每位助手仍写自己的 life.db（心情 / 生命事件保持隔离），但日程读取时同时读
+        ``data/life.db``（Azure）、``data/bordeaux/life.db``（Bordeaux）与
+        ``data/snowink/life.db``（Snowink），按「日期 + 时段 + 标题」去重，保留更新时间较新的
+        那条，并给每条加 ``assistant`` / ``assistant_name`` / ``editor`` 标签。
+        """
+        root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+        default_current = os.path.join(root, "life.db")
+        current = os.path.abspath(str(getattr(cfg, "life_db_path", "") or default_current))
+        paths = [(os.path.join(root, "life.db"), "azure"),
+                 (os.path.join(root, "bordeaux", "life.db"), "bordeaux"),
+                 (os.path.join(root, "snowink", "life.db"), "snowink")]
+        # v5.0.8：**只有当前库确实是生产库时才合并两张生产表**。
+        # 测试 / 自定义 `life_db_path` 注入的是临时库，若仍去读 `backend/data/*.db`，
+        # 临时库里的 id 会和生产库的 id 撞车（同一个 id 出现两条，前端取第一条就取错）。
+        # 判据用「注入的 LifeStore 自己的库路径」——cfg.life_db_path 在测试里仍是默认值，不可信。
+        injected = getattr(app.state, "life", None)
+        injected_path = os.path.abspath(str(getattr(injected, "_db_path", "") or ""))
+        prod = any(os.path.abspath(p) == current for p, _ in paths)
+        if not prod or (injected_path and injected_path != current):
+            own = str(getattr(cfg, "assistant", "") or "azure").strip().lower() or "azure"
+            paths = [(current, own)]
+        cache = getattr(app.state, "schedule_shared_lives", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            app.state.schedule_shared_lives = cache
+        merged = {}
+        for path, owner in paths:
+            ap = os.path.abspath(path)
+            store = app.state.life if ap == current and getattr(app.state, "life", None) is not None \
+                else cache.get(ap)
+            if store is None:
+                try:
+                    store = LifeStore(ap)
+                except Exception:           # noqa: BLE001
+                    store = None
+                if store is not None:
+                    cache[ap] = store
+            if store is None or not bool(getattr(store, "available", False)):
+                continue
+            try:
+                rows = store.list_schedule(int(limit), include_archived=bool(include_archived),
+                                           include_done=True)
+            except Exception:               # noqa: BLE001
+                rows = []
+            for it in rows or []:
+                if not isinstance(it, dict):
+                    continue
+                d = dict(it)
+                d["assistant"] = owner
+                d["assistant_name"] = config_mod.ASSISTANT_NAMES.get(owner, owner)
+                d["editor"] = owner
+                key = (str(d.get("date", "")), int(d.get("weekday", -1) or -1),
+                       str(d.get("period", "")), str(d.get("start_time", "")),
+                       str(d.get("title", "")))
+                prev = merged.get(key)
+                if prev is None:
+                    d["assistants"] = [owner]
+                    merged[key] = d
+                else:
+                    prev["assistants"] = sorted(set(list(prev.get("assistants", [])) + [owner]))
+                    if float(d.get("updated_ts", 0) or 0) >= float(prev.get("updated_ts", 0) or 0):
+                        d["assistants"] = prev["assistants"]
+                        merged[key] = d
+        items = list(merged.values())
+
+        def _sort_key(d):
+            """排序键：有 ``start_ts`` 的按时间升序在前，没有时间的（课程 / 长期条目）沉到最后；
+            同一时刻按 ``id`` 降序（新条目在前）。
+
+            ``9e18`` 是「没有开始时间」的哨兵——不能写 0，否则未排期的条目会挤到最前面。
+            """
+            try:
+                start = float(d.get("start_ts", 0) or 0)
+            except (TypeError, ValueError):
+                start = 0.0
+            return (start if start > 0 else 9e18, -int(d.get("id", 0) or 0))
+
+        items.sort(key=_sort_key)
+        return items[:max(0, min(int(limit), 200))]
+
+    def _schedule_stores_other(current):
+        """其余助手的**生产**日程库列表；当前库不是生产库（测试 / 自定义）时返回空列表。
+
+        v5.0.9：共享表里可能混着三位助手的条目。B 看到 A 整理的日程后点「完成」，
+        请求打到 B 的后端；如果只在 B 自己的库里找 id，就会回「日程不存在」。
+        这里只在**生产库**之间做回退，测试注入的临时库永远碰不到真实数据。
+        """
+        root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+        paths = [os.path.abspath(os.path.join(root, "life.db")),
+                 os.path.abspath(os.path.join(root, "bordeaux", "life.db")),
+                 os.path.abspath(os.path.join(root, "snowink", "life.db"))]
+        cur = os.path.abspath(str(getattr(current, "_db_path", "") or "")) if current else ""
+        if cur not in paths:
             return []
+        cache = getattr(app.state, "schedule_shared_lives", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            app.state.schedule_shared_lives = cache
+        out = []
+        for target in paths:
+            if target == cur:
+                continue
+            store = cache.get(target)
+            if store is None:
+                try:
+                    store = LifeStore(target)
+                except Exception:               # noqa: BLE001
+                    store = None
+                if store is not None:
+                    cache[target] = store
+            if store is not None:
+                out.append(store)
+        return out
+
+    async def _schedule_store_with_item(store, item_id):
+        """按 id 在当前库找；找不到再依次回退到其余助手的生产库。"""
+        if store is None:
+            return None, None
+        item = await asyncio.to_thread(store.get_schedule_item, item_id)
+        if item:
+            return store, item
+        for other in _schedule_stores_other(store):
+            item = await asyncio.to_thread(other.get_schedule_item, item_id)
+            if item:
+                return other, item
+        return store, None
+
+    def _schedule_payload(limit=50, include_archived=False):
+        """给前端的日程载荷：合并三位助手 → 补 ``locked`` 等装饰字段（``auto_plan.decorate_items``）。
+
+        **失败降级**：共享合并出错就只读当前助手自己的库（再出错返回空列表）——
+        日程面板打不开远好过端点 500。
+        """
         try:
-            items = store.list_schedule(int(limit), include_archived=bool(include_archived),
-                                        include_done=True)
+            items = _schedule_shared_items(int(limit), bool(include_archived))
             return auto_plan.decorate_items(
                 items, time.time(), _schedule_cfg(cfg)["lock_sec"])
+        except Exception as e:              # noqa: BLE001
+            print("[Schedule] 共享日程合并失败（回退当前助手）：%s" % e)
+            store = getattr(app.state, "life", None)
+            if store is None:
+                return []
+            try:
+                items = store.list_schedule(int(limit), include_archived=bool(include_archived),
+                                            include_done=True)
+                return auto_plan.decorate_items(
+                    items, time.time(), _schedule_cfg(cfg)["lock_sec"])
+            except Exception:               # noqa: BLE001
+                return []
+
+    def _web_mood():
+        """取当前情绪三维给网页留言用；未装配 / 读取失败按「无情绪」处理（不抛）。"""
+        agent = getattr(app.state, "agent", None)
+        try:
+            m = agent.mood
+            return {"v": float(m.v), "c": float(m.c), "a": float(m.a)}
         except Exception:                   # noqa: BLE001
-            return []
+            return None
+
+    def _sync_public_site(event=None, detail=None, kind="schedule"):
+        """把合并日程 + 留言写进网页目录；失败只打日志，不影响日程 API。
+
+        v5.0.2：只允许**生产日程库**导出。测试 / 自定义 LifeStore 注入时，
+        `app.state.life` 的路径不在 `backend/data` 下——如果照旧导出，跑一次
+        `/api/schedule/auto_plan` 就会把测试里的单条日程写进用户的网页目录。
+
+        v5.0.9：``event`` / ``detail`` 交给 ``prompts.web_note`` 按当前助手的口吻生成留言，
+        并把当前情绪与上一条留言的间隔带进去——网页上读起来像她本人在记事，
+        而不是同一套系统日志。任何口吻生成失败都退回旧文案。
+        """
+        try:
+            root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+            allowed = {
+                os.path.abspath(os.path.join(root, "life.db")),
+                os.path.abspath(os.path.join(root, "bordeaux", "life.db")),
+                os.path.abspath(os.path.join(root, "snowink", "life.db")),
+            }
+            store = getattr(app.state, "life", None)
+            active = os.path.abspath(str(getattr(store, "_db_path", "") or "")) \
+                if store is not None else ""
+            if active not in allowed:
+                print("[ScheduleExport] 非生产日程库（%s），跳过网页导出" % (active or "未装配"))
+                return
+            note = ""
+            if event:
+                site = schedule_export._site_dir(cfg)
+                last = schedule_export.last_message(cfg.assistant_name, site_dir=site)
+                gap = None
+                if isinstance(last, dict):
+                    try:
+                        gap = max(0.0, time.time() - float(last.get("ts", 0) or 0))
+                    except (TypeError, ValueError):
+                        gap = None
+                note = prompts.web_note(event, detail, mood=_web_mood(),
+                                        last=last, gap_sec=gap)
+            items = _schedule_shared_items(200)
+            ok = schedule_export.sync_after_change(
+                items, cfg=cfg, assistant_name=cfg.assistant_name,
+                note=note, kind=kind)
+            if ok:
+                print("[ScheduleExport] 已同步网页：%s" % schedule_export._site_dir(cfg))
+        except Exception as e:              # noqa: BLE001
+            print("[ScheduleExport] 同步失败（已忽略）：%s" % e)
+
+    # 模块级的聊天排程后台任务在 create_app 之外，通过 app.state 拿到这份闭包。
+    app.state.sync_public_site = _sync_public_site
 
     @app.get("/api/schedule")
     async def schedule_list(limit: int = 50, include_archived: int = 0):
@@ -1336,19 +1863,24 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
         store = getattr(app.state, "life", None)
         if store is None:
             return {"ok": False, "error": "生命时间线未装配"}
+        sid = body.get("id")
+        store, item = await _schedule_store_with_item(store, sid)
+        if not item:
+            return {"ok": False, "error": "日程不存在", "items": _schedule_payload()}
         changed = await asyncio.to_thread(
-            store.set_schedule_status, body.get("id"), str(body.get("status", "done")))
+            store.set_schedule_status, sid, str(body.get("status", "done")))
         # v4.3.0（F）：手动取消也要让旧记忆失效，避免之后聊天仍把这条当成有效安排。
         if changed and str(body.get("status", "done")) == "cancelled":
             mem = getattr(app.state, "memory", None)
             if mem is not None and bool(getattr(mem, "available", False)):
                 try:
-                    item = await asyncio.to_thread(store.get_schedule_item, body.get("id"))
                     if isinstance(item, dict):
                         await asyncio.to_thread(mem.supersede_schedule_item, item)
                         await asyncio.to_thread(mem.remember_cancellation, item)
                 except Exception as e:          # noqa: BLE001
                     print("[Schedule] 手动取消记忆更新失败（已忽略）：%s" % e)
+        if changed:
+            _sync_public_site("status", {"status": str(body.get("status", "done"))})
         return {"ok": bool(changed), "items": _schedule_payload()}
 
     @app.post("/api/schedule/auto_plan")
@@ -1363,6 +1895,7 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
             days=_int(b.get("days"), _schedule_cfg(cfg)["days"]),
             work_start=str(b.get("work_start") or auto_plan.DEFAULT_WORK_START),
             work_end=str(b.get("work_end") or auto_plan.DEFAULT_WORK_END))
+        _sync_public_site("plan", {"count": len(res.get("assignments", []))})
         return {"ok": True, "planned": res["assignments"],
                 "unscheduled": res["unscheduled"], "stats": res["stats"],
                 "items": _schedule_payload()}
@@ -1387,6 +1920,19 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
         group = str((body or {}).get("group") or "").strip()
         if group == "":
             return {"ok": False, "error": "缺少 group"}
+        # 共享表里 A 的复习组可能在 B 的界面上被取消：按 group 找到真正持有它的库。
+        try:
+            found = await asyncio.to_thread(store.has_plan_group, group)
+        except Exception:                   # noqa: BLE001
+            found = False
+        if not found:
+            other = _schedule_store_other(store)
+            if other is not None:
+                try:
+                    if await asyncio.to_thread(other.has_plan_group, group):
+                        store = other
+                except Exception:           # noqa: BLE001
+                    pass
         count = await asyncio.to_thread(store.cancel_plan, group, time.time())
         return {"ok": True, "cancelled": count, "items": _schedule_payload()}
 
@@ -1439,7 +1985,7 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
         store = getattr(app.state, "life", None)
         if store is None:
             return {"ok": False, "error": "生命时间线未装配"}
-        item = await asyncio.to_thread(store.get_schedule_item, _int(body.get("id"), 0))
+        store, item = await _schedule_store_with_item(store, _int(body.get("id"), 0))
         if not item:
             return {"ok": False, "error": "日程不存在"}
         now = time.time()
@@ -1455,7 +2001,8 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
             return {"ok": False, "error": "生命时间线未装配"}
         b = body or {}
         sid = _int(b.get("id"), 0)
-        item = await asyncio.to_thread(store.get_schedule_item, sid)
+        # 共享表：B 也可以标记 A 整理的日程；只在两位的生产库之间回退。
+        store, item = await _schedule_store_with_item(store, sid)
         if not item:
             return {"ok": False, "error": "日程不存在"}
         outcome = str(b.get("outcome", "done")).strip().lower()
@@ -1498,6 +2045,9 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
                              "unscheduled": len(pr.get("unscheduled", []))}
             except Exception as e:          # noqa: BLE001
                 print("[Schedule] 推迟后的重排失败（已忽略）：%s" % e)
+        _sync_public_site(outcome if outcome in ("done", "deferred", "skipped") else "status",
+                          {"title": str(saved.get("title", "")),
+                           "status": str(outcome or "done")})
         return {"ok": True, "item": saved, "stats": new_stats.get(task_type, {}),
                 "replanned": replanned, "items": _schedule_payload()}
 
@@ -1514,6 +2064,10 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
         cutoff = now - span * 86400.0
 
         def _recent(it):
+            """``updated_ts`` 是否落在统计窗口内（``cutoff`` 是闭区间左端）；脏值算「不在窗口内」。
+
+            只用于 EWMA 的样本筛选——把脏行排除掉，比让它以 0 参与平均更安全。
+            """
             try:
                 return float(it.get("updated_ts") or 0.0) >= cutoff
             except (TypeError, ValueError, OverflowError):
@@ -1655,9 +2209,14 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
     # 不被 busy 门禁挡（它们本来就不改动棋局）。所有故障都回可读错误，绝不把端点打成 500。
 
     def game_store_of():
+        """棋谱库实例；测试装配（``autostart=False`` 且未注入）时为 ``None`` → 各端点回空结果。"""
         return getattr(app.state, "game_store", None)
 
     def _with_date(rec: dict) -> dict:
+        """给棋谱记录补一个 ``date``（本地时区的「YYYY-MM-DD HH:MM」）；``ts`` 脏值退空串。
+
+        只做展示用格式化，**不改原始记录**（返回副本，``ts`` 仍保留给前端排序）。
+        """
         rec = dict(rec)
         try:
             rec["date"] = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(rec.get("ts") or 0)))
@@ -1681,6 +2240,7 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
 
     @app.get("/api/games/{game_id}")
     async def games_get(game_id: int):
+        """一盘棋谱全文（moves / meta / notes / losses）；不存在回 404（可读错误，不抛）。"""
         store = game_store_of()
         rec = await asyncio.to_thread(store.get_game, game_id) if store is not None else None
         if not rec:
@@ -1702,6 +2262,10 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
 
     @app.get("/api/games/{game_id}/sgf")
     async def games_sgf(game_id: int):
+        """导出 SGF（``application/x-go-sgf`` 附件）；不存在回 404。
+
+        ``sgf.to_sgf`` 是纯函数，只做字符串拼装，不读盘、不改记录。
+        """
         store = game_store_of()
         rec = await asyncio.to_thread(store.get_game, game_id) if store is not None else None
         if not rec:
@@ -1733,7 +2297,7 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
             "summary": parsed.get("summary") or "",
             "meta": {
                 "black": parsed.get("black") or cfg.prompt_user_name,
-                "white": parsed.get("white") or "Azure",
+                "white": parsed.get("white") or cfg.assistant_name,
                 "source": "import",
                 "sgf_date": parsed.get("date") or "",
                 "notes": parsed.get("notes") or [],
@@ -1747,6 +2311,7 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
 
     @app.delete("/api/games/{game_id}")
     async def games_delete(game_id: int):
+        """删除一盘棋谱；不存在 / 库不可用回 404（**不碰当前对局**，只删库里的记录）。"""
         store = game_store_of()
         ok_del = await asyncio.to_thread(store.delete_game, game_id) if store is not None else False
         if not ok_del:
@@ -1828,6 +2393,63 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
         except Exception as e:                  # noqa: BLE001 —— 推不出去不影响端点结果
             print("[Memory] 事件推送失败（已忽略）：%s" % e)
 
+    @app.get("/api/boardgame/health")
+    async def boardgame_health():
+        """桌游联机探活：客户端用它确认另一位助手的后端是否在。"""
+        return {"ok": True, "assistant": prompts.assistant_id,
+                "assistant_name": prompts.assistant_name}
+
+    @app.post("/api/boardgame/decide")
+    async def boardgame_decide(body: dict):
+        """桌游助手决策：客户端给「局面 + 候选行动」，这里只选下标。
+
+        规则/状态在 Godot 客户端；本端点不保存会话，失败一律回退到 1 号（脚本推荐），
+        绝不因为 LLM 慢或坏把整局卡住。
+        """
+        ag = a()
+        if ag is None or getattr(ag, "llm", None) is None:
+            return {"ok": False, "choice": 0, "line": "", "fallback": True}
+        payload = dict(body or {})
+        try:
+            payload.setdefault("mood", ag._mood_axis())
+            payload.setdefault("assistant_name", prompts.assistant_name)
+            life = ag._life_fields()
+            payload.setdefault("affinity", life.get("affinity", 0.35))
+            payload.setdefault("trust", life.get("trust", 0.5))
+        except Exception:                      # noqa: BLE001 —— 情绪取不到按平静
+            pass
+        return await boardgame.decide(ag, payload)
+
+    @app.post("/api/boardgame/say")
+    async def boardgame_say(body: dict):
+        """桌游群聊：给一句符合人设的短台词；失败返回空串，客户端跳过即可。"""
+        ag = a()
+        if ag is None or getattr(ag, "llm", None) is None:
+            return {"ok": False, "text": "", "fallback": True}
+        payload = dict(body or {})
+        try:
+            payload.setdefault("mood", ag._mood_axis())
+            payload.setdefault("assistant_name", prompts.assistant_name)
+            life = ag._life_fields()
+            payload.setdefault("affinity", life.get("affinity", 0.35))
+            payload.setdefault("trust", life.get("trust", 0.5))
+            # v6.0.0：只有玩家真的问了关系 / 提到别人 / 问输赢时才记一次好感事件，
+            # 普通插话不刷好感。
+            if str(payload.get("intent") or "") in ("team", "jealous", "win"):
+                ag._life_touch("boardgame", source="boardgame",
+                               summary=str(payload.get("trigger") or "")[:60])
+        except Exception:                      # noqa: BLE001
+            pass
+        return await boardgame.say(ag, payload)
+
+    @app.post("/api/boardgame/finish")
+    async def boardgame_finish(body: dict):
+        """一局结束：把桌游结果写进当前助手自己的记忆（失败不影响客户端）。"""
+        ag = a()
+        if ag is None:
+            return {"ok": False}
+        return await boardgame.finish(ag, dict(body or {}))
+
     @app.post("/api/memory/query")
     async def memory_query(body: dict):
         """检索长期记忆 → ``{"ok": True, "items": [{id,ts,kind,tag,text,score}]}``。
@@ -1896,12 +2518,15 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
                 "db": str(st.get("db", "") or "")}
 
     @app.post("/api/testing/reset")
-    async def testing_reset():
-        """测试专用：清空聊天 / 长期记忆 / episode，情绪与慢变量回到基线。
+    async def testing_reset(body: dict | None = None):
+        """测试 / 一键重置：清空聊天 / 长期记忆 / episode，情绪与慢变量回到基线。
 
-        不删除日程、课程、棋谱与画像；聊天正在生成时拒绝执行，避免旧回合写回清理后的库。
+        默认不删除日程、课程、棋谱与画像（旧版行为不变）；请求体 ``{"all": true}`` 时
+        追加清空全部日程 / 课程，并把空日程同步到共享日程网页。
+        聊天正在生成时拒绝执行，避免旧回合写回清理后的库。
         """
         s = a()
+        clear_all = bool((body or {}).get("all", False))
         if bool(getattr(s, "busy", False)):
             return {"ok": False, "busy": True}
         # 先取消还在排队 / 正在跑的后台感情小调用与聊天排程任务，防止它们补写记忆。
@@ -1935,11 +2560,25 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
             pass
         life = getattr(app.state, "life", None)
         life_info = {}
+        schedule_removed = 0
         if life is not None:
             try:
                 life_info = life.reset_chat_state() or {}
             except Exception as e:          # noqa: BLE001
                 print("[Life] 测试清理失败（已忽略）：%s" % e)
+            if clear_all:
+                try:
+                    info = life.reset_all_schedule() or {}
+                    schedule_removed = int(info.get("removed", 0) or 0)
+                except Exception as e:      # noqa: BLE001
+                    print("[Life] 一键重置日程失败（已忽略）：%s" % e)
+        if clear_all:
+            # 共享日程网页同步清空；失败只打日志，不影响重置结果。
+            try:
+                # 不传 event：重置不该在留言板留下「又推特了一条日程」这类误导留言。
+                _sync_public_site(None, None)
+            except Exception as e:          # noqa: BLE001
+                print("[ScheduleExport] 重置后同步网页失败（已忽略）：%s" % e)
         try:
             s.mood.reset()
             s._lingering_mood = None
@@ -1961,6 +2600,7 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
         return {
             "ok": True,
             "removed": removed,
+            "schedule_removed": schedule_removed,
             "chat_events": int((life_info or {}).get("events", 0) or 0),
             "mood": mood,
         }
@@ -1985,6 +2625,14 @@ def create_app(cfg=None, engine=None, llm=None, agent=None, tts=None, autostart=
 
     @app.websocket("/ws")
     async def ws(sock: WebSocket):
+        """事件通道：连接即收 ``hello``，随后持续转发总线上的一切事件（后端只推、不收）。
+
+        **输出**：``hello``（快照 + 情绪 + busy，首屏对齐）→ 可能一条主动约战提醒（模板句、零 LLM）
+        → 之后每条事件原样 ``send_json``（``message`` / ``state`` / ``speech`` / ``token`` …）。
+        **硬约束**：① ``subscribe`` 与 ``finally`` 的 ``unsubscribe`` 必须成对，否则总线会一直
+        往已死的队列里塞事件；② ``greet_with_context`` 失败只打日志，**绝不许**影响这条连接
+        （它只是锦上添花的一条 message）；③ 本端点**不读**客户端消息，所有命令走 REST。
+        """
         await sock.accept()
         s = a()
         q = s.bus.subscribe()
@@ -2015,5 +2663,14 @@ app = create_app()
 if __name__ == "__main__":
     import uvicorn
     _harden_stdout()                         # v3.9.0：日志编码不再把整回合打挂（见函数注释）
-    print("Azure 后端启动...（KataGo 走云服务，LLM 走云端）")
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    # 双后端热切换（v5.0.2）：Azure 8000 / Bordeaux 8001 可同时常驻，切换只换前端端口。
+    # 未设置 COMPASSISTANT_PORT 时保持旧行为（8000）。
+    try:
+        _port = int(os.environ.get("COMPASSISTANT_PORT", "8000") or "8000")
+        if not (1024 <= _port <= 65535):
+            _port = 8000
+    except (TypeError, ValueError):
+        _port = 8000
+    print("%s 后端启动...（端口 %d；KataGo 走云服务，LLM 走云端）"
+          % (app.state.cfg.assistant_name, _port))
+    uvicorn.run(app, host="127.0.0.1", port=_port)

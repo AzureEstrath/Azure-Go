@@ -12,6 +12,9 @@
 - 小目标：每局开始小概率选一个「今天的小心思」，只影响语气与话题，不承诺做不到的事；
 - 回忆文案：棋谱库某局的短回忆、复盘开场白、难度放轻时的半句提示。
 """
+# 【跨文件】上游：agent.py、agent_graph.py、main.py ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import math
 import re
@@ -129,9 +132,9 @@ def memory_note(streak=0) -> str:
 #
 # 只把**偏离基线较多**的情绪翻译成「句子长短 / 问句多少 / 语气快慢」，
 # 基线附近一律空串：不改变提示词，也不让每句话都像在演状态。
-# 措辞始终是 Azure 自己的口吻——这是语气指令，不是另一套人格。
+# 措辞始终是当前助手自己的口吻——这是语气指令，不是另一套人格。
 
-def emotion_language_note(mood) -> str:
+def emotion_language_note(mood, assistant_name="Azure") -> str:
     """当前情绪 → 一句语言节奏提示；没有明显偏离 ⇒ ``""``（提示词逐字符不变）。
 
     ``mood`` 认 ``v`` / ``c`` / ``a``。规则刻意保守：低落 / 明亮、活跃 / 安静、好奇
@@ -159,9 +162,20 @@ def emotion_language_note(mood) -> str:
         parts.append("好奇心正盛：可以顺着对方的话追问一句「后来呢」，但只问这一件。")
     if not parts:
         return ""
+    who = str(assistant_name or "Azure")
+    if who == "Azure":
+        tail = "（你仍是平时的 Azure：克制、有分寸，不卖萌也不端着；别把情绪名或数值说出口。）"
+    elif who == "Bordeaux":
+        # v5.0.2：B 的反差萌要落在语气上——直白、轻快、带一点小太阳的暖意，但不甜腻。
+        tail = "（你仍是平时的 Bordeaux：外表端庄、说话直白轻快，熟了会露出反差萌；可以开心，但别卖萌过度；别把情绪名或数值说出口。）"
+    elif who == "Snowink":
+        # v5.0.9：Snowink 的情绪起伏小，语气只微调，不把情绪说成台词。
+        tail = "（你仍是平时的 Snowink：温柔平淡、句子短，情绪只让语气轻轻变一点；别把情绪名或数值说出口。）"
+    else:
+        tail = "（你仍是平时的 %s：保持自己的人设与分寸；别把情绪名或数值说出口。）" % who
     return ("【此刻说话的节奏 · 只影响语气与长短，不要逐条念出来】\n"
             + "\n".join("· " + p for p in parts[:3])
-            + "\n（你仍是平时的 Azure：克制、有分寸，不卖萌也不端着；别把情绪名或数值说出口。）")
+            + "\n" + tail)
 
 
 # ================= 情绪 → 回复方向 + 未答问题（v4.5.0，E） =================
@@ -318,6 +332,11 @@ def emotion_policy(mood) -> dict:
         return {}
 
     def _z(x, zero, key):
+        """把一维情绪值相对基线的**偏离**折算成标准分（除以该维的 ``_POLICY_SIGMA``）。
+
+        用标准分而不是原始差值，是为了让 v/c/a 三维在 ``logits`` 里可比——
+        三者的量纲与波动幅度并不相同（唤醒度天然比愉悦度更活跃）。
+        """
         return (x - zero) / _POLICY_SIGMA[key]
 
     logits = {
@@ -392,7 +411,7 @@ def update_open_questions(pending, player_text, reply_text, mood=None) -> list:
     return [r for r in rows if r["pressure"] >= _REASK_FLOOR][-2:]
 
 
-def reply_direction_note(mood, pending=None) -> str:
+def reply_direction_note(mood, pending=None, assistant_name="Azure") -> str:
     """情绪分布 + 未答问题的压力 → 一段**内容方向**提示；没有方向 ⇒ ``""``。
 
     与 ``emotion_language_note``（语气节奏）分开：这里只说「这句往哪儿聊」，
@@ -437,9 +456,18 @@ def reply_direction_note(mood, pending=None) -> str:
 
     if not parts:
         return ""
+    who = str(assistant_name or "Azure")
+    if who == "Azure":
+        tail = "（仍用 Azure 平时干脆、有分寸的口吻；问句件数按上面的数，对方不接就收住。）"
+    elif who == "Bordeaux":
+        tail = "（仍用 Bordeaux 平时直白、轻快、带一点小太阳暖意的口吻；问句件数按上面的数，对方不接就收住。）"
+    elif who == "Snowink":
+        tail = "（仍用 Snowink 平时平淡、短句的口吻；问句件数按上面的数，对方不接就收住，不追问。）"
+    else:
+        tail = "（仍用 %s 平时自己的口吻；问句件数按上面的数，对方不接就收住。）" % who
     return ("【这句往哪儿说 · 按此刻情绪算出的方向，不要逐条念出来】\n"
             + "\n".join("· " + p for p in parts[:3])
-            + "\n（仍用 Azure 平时干脆、有分寸的口吻；问句件数按上面的数，对方不接就收住。）")
+            + "\n" + tail)
 
 
 def chat_budget(mood, life_fields=None) -> int:
@@ -729,6 +757,11 @@ def _question_like(text) -> bool:
 
 
 def _as_int(v) -> int:
+    """脏值 → ``int``；``bool`` / ``None`` / 不可转换一律 ``0``。
+
+    为什么单独挡 ``bool``：Python 里 ``True`` 能被 ``int()`` 成 1，会让「开关字段」被当成
+    真实计数（例如把 ``enabled=True`` 读成「互动过 1 次」），所以先判掉。
+    """
     if isinstance(v, bool) or v is None:
         return 0
     try:
@@ -738,6 +771,11 @@ def _as_int(v) -> int:
 
 
 def _clamp01(v) -> float:
+    """把任意脏值夹进 ``0.0~1.0``；``NaN`` / ``inf`` / 非数字一律 ``0.0``。
+
+    情绪强度、关系进度这类比例值都走这里：调用方（``emotion_policy`` / ``reply_direction_note``）
+    假定拿到的数一定在闭区间内，不许出现 ``NaN``（会静默污染后续比较）。
+    """
     try:
         x = float(v)
     except (TypeError, ValueError):

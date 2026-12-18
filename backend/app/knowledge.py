@@ -11,6 +11,9 @@ Azure 遇到自己不懂的知识时，先用**网页版 DeepSeek**查一次，�
 - 网页协议变化 / 超时 / 空结果都只返回 ``None``，绝不影响正常出话；
 - 只存结构化摘要，不存原始网页 / 不存 token / cookie；置信度不足不写记忆。
 """
+# 【跨文件】上游：main.py ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import asyncio
 import json
@@ -53,7 +56,7 @@ def clip(text, limit):
 def query_of(text):
 	"""把玩家原话收成一句查证 query（去掉称呼 / 客套 / 句末语气词）。"""
 	s = _WS_RE.sub(" ", str(text or "")).strip()
-	s = re.sub(r"^(请问|你知道|你知不知道|能不能|可以|帮我|麻烦|Azure|azure|小蓝)\s*", "", s)
+	s = re.sub(r"^(请问|你知道|你知不知道|能不能|可以|帮我|麻烦|Azure|azure|Bordeaux|bordeaux|小蓝)\s*", "", s)
 	s = s.lstrip("，,。.:：;；!！?？ \t")
 	# 称呼后面常跟「，帮我…」：剥掉称呼与标点后再剥一层客套。
 	s = re.sub(r"^(请问|你知道|你知不知道|能不能|可以|帮我|麻烦)\s*", "", s)
@@ -111,6 +114,7 @@ def _first_json(text):
 
 
 def _string_list(v):
+	"""把候选事实列表清洗成去重、限量（``MAX_FACTS``）的字符串列表；非列表返回 ``[]``。"""
 	if not isinstance(v, list):
 		return []
 	out = []
@@ -174,15 +178,18 @@ def memory_text(item):
 
 
 def topic_tag(topic):
+	"""话题 → 记忆标签 ``knowledge:<slug>``（小写、只留字母数字与中文）；空话题用 ``general``。"""
 	s = _SLUG_RE.sub("", str(topic or "").lower())
 	return "knowledge:" + (s[:36] or "general")
 
 
 def _note_key(topic):
+	"""话题归一化成比对用的键：小写、去掉标点空白，用于同一话题判重与冷却。"""
 	return _SLUG_RE.sub("", str(topic or "").lower())
 
 
 def _grams(text):
+	"""把归一化文本切成相邻两字的二元组集合；不足两个字返回空集（用于粗略相关性打分）。"""
 	s = _SLUG_RE.sub("", str(text or "").lower())
 	return {s[i:i + 2] for i in range(len(s) - 1)} if len(s) >= 2 else set()
 
@@ -247,6 +254,7 @@ class DeepSeekWebClient:
     """
 
 	def __init__(self, cfg):
+		"""读配置装配网页客户端；脏配置回落到默认值（超时 30 秒、无会话），不抛。"""
 		self.url = str(getattr(cfg, "deepseek_web_url", "") or "").strip()
 		self.create_url = str(getattr(cfg, "deepseek_web_create_url", "") or "").strip()
 		self.token = str(getattr(cfg, "deepseek_web_token", "") or "").strip()
@@ -261,9 +269,11 @@ class DeepSeekWebClient:
 
 	@property
 	def configured(self):
+		"""网页版是否已配置：有地址且至少有 token 或 cookie；未配置时不发任何请求。"""
 		return bool(self.url and (self.token or self.cookie))
 
 	def _headers(self):
+		"""拼网页请求头：JSON / SSE 接受、站点来源，以及可选的 Bearer token 与 cookie。"""
 		h = {
 			"Content-Type": "application/json",
 			"Accept": "application/json, text/event-stream",
@@ -279,6 +289,7 @@ class DeepSeekWebClient:
 		return h
 
 	def _post(self, url, payload):
+		"""同步 POST 一次 JSON，返回 ``(响应正文, Content-Type)``；网络异常不吞，交给调用方。"""
 		body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 		req = urllib.request.Request(url, data=body, headers=self._headers(), method="POST")
 		with urllib.request.urlopen(req, timeout=self.timeout) as resp:
@@ -287,6 +298,7 @@ class DeepSeekWebClient:
 		return raw.decode("utf-8", "replace"), ctype
 
 	def _ensure_session(self):
+		"""取得 / 新建网页会话 id：已有则复用，没有创建地址返回空串，异常只记 ``last_error``。"""
 		if self.session_id:
 			return self.session_id
 		if not self.create_url:
@@ -298,6 +310,7 @@ class DeepSeekWebClient:
 			found = []
 
 			def walk(v):
+				"""递归找响应里第一个 id / 会话 id 字符串，收进 ``found``。"""
 				if isinstance(v, dict):
 					for k, x in v.items():
 						if k in ("id", "chat_session_id", "session_id") and isinstance(x, str):
@@ -390,6 +403,16 @@ class KnowledgeService:
 	"""查证 → 结构化 → 记忆 的门面；关闭 / 无配置时零请求。"""
 
 	def __init__(self, cfg, memory=None, llm=None, web=None):
+		"""装配查证服务；**构造期不发请求**（关闭 / 未配置时零开销）。
+
+		**输入**：``cfg``（读 ``knowledge_enabled`` / ``knowledge_provider`` /
+		``knowledge_confidence_min`` / ``knowledge_max_chars`` / ``knowledge_lookup_cooldown_sec``）；
+		``memory`` 用于写 ``kind="knowledge"`` 条目；``llm`` 是本地兜底整理器；
+		``web`` 可注入替身（缺省按配置建 ``DeepSeekWebClient``）。
+		**跨文件**：装配点 ``main.py`` 的 lifespan；写记忆走 ``memory_service`` 的 ``remember_knowledge``。
+		**硬约束**：数值项脏值一律退回 ``0.55 / 420 / 600`` 这一组默认；``enabled`` 只看开关与
+		``provider != "off"``，**是否真的能查**由 ``available``（配置了 token / cookie 或本地 LLM）决定。
+		"""
 		self.cfg = cfg
 		self.memory = memory
 		self.llm = llm
@@ -410,6 +433,7 @@ class KnowledgeService:
 
 	@property
 	def available(self):
+		"""当前是否真的可查：开关打开，且按数据源分别要求网页已配置或本地 LLM 存在。"""
 		if not self.enabled:
 			return False
 		if self.provider in ("deepseek_web", "auto"):
@@ -448,6 +472,7 @@ class KnowledgeService:
 
 	@staticmethod
 	def _llm_msgs(query):
+		"""本地 LLM 兜底用的消息：系统约束 + 要求输出 topic / summary / facts / confidence 的 JSON。"""
 		return [{"role": "system", "content": "你是知识查证助手，只输出结构化 JSON，不寒暄。"},
 		        {"role": "user", "content": (
 					'请回答并用 JSON 输出：{"topic":"...","summary":"...",'
@@ -535,6 +560,14 @@ class KnowledgeService:
 		return mid
 
 	def lookup_and_remember(self, query):
+		"""同步查一次并立刻写进记忆（调度 / 测试接缝；生产路径走 ``lookup_and_remember_async``）。
+
+		**输入**：``query`` 玩家原话（内部先过 ``query_of`` 收成查证 query）。
+		**输出**：成功返回结构化条目（``topic / summary / facts / confidence / source / query``）；
+		查不到 / 冷却中 / 低置信都返回 ``None``。
+		**跨文件**：经 ``remember`` 写成 ``kind="knowledge"`` 记忆，同话题用 supersede 让旧条目失效。
+		**硬约束**：失败一律返回 ``None`` 并打日志；同步网页请求必须放 ``asyncio.to_thread``。
+		"""
 		item = self.lookup(query)
 		if item is None:
 			return None
@@ -548,6 +581,12 @@ class KnowledgeService:
 		return await asyncio.to_thread(self._remember_item, item)
 
 	def _remember_item(self, item):
+		"""写记忆的收尾：``remember`` 落库 / 同话题 supersede，成功时打一行日志。
+
+		**输入**：``lookup`` 产出的结构化条目。
+		**输出**：原样返回该条目（写库失败也返回，调用方据此知道查到了什么）。
+		**硬约束**：日志只打话题 / 来源 / 置信度，不碰 token / cookie；存储异常只打日志、不上抛。
+		"""
 		mid = self.remember(item)
 		if mid:
 			print("[Knowledge] 已记住「%s」（%s，置信度 %.2f）"

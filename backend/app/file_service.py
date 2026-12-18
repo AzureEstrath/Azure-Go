@@ -3,6 +3,9 @@
 后端只做“进程编排 + 结果读取”，OCR/VLM 仍留在 `peek/.venv`（RapidOCR / Qwen2.5-VL），
 避免把重型视觉依赖塞进 backend。所有故障都返回可读结果，不抛到 API 层。
 """
+# 【跨文件】上游：main.py ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import json
 import os
@@ -27,6 +30,7 @@ _VLM_LAST_START = 0.0
 
 
 def repo_root():
+    """仓库根目录的绝对路径（本文件在 ``backend/app/`` 下，再往上三层）。"""
     return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
@@ -39,8 +43,12 @@ def inbox_dir(cfg=None):
 
 
 def _peek_dirs():
+    """扫描器 / VLM 的候选目录：仓库内 ``peek/`` 优先，其次 ``D:/CompassistantGo/peek``。
+
+    只列路径、不判断是否存在（由调用方逐个 ``isfile`` 探测）。
+    """
     root = repo_root()
-    return [os.path.join(root, "peek"), "D:/KataGo/peek"]
+    return [os.path.join(root, "peek"), "D:/CompassistantGo/peek"]
 
 
 def list_files(cfg=None):
@@ -73,15 +81,25 @@ def list_files(cfg=None):
 
 
 def _find_scanner():
+    """找资料扫描器，返回 ``(目录, python 解释器, azure_files.py 路径)``。
+
+    按 ``_peek_dirs()`` 顺序找 ``azure_files.py``，再在同一目录的 ``.venv/Scripts`` 里挑解释器
+    （``pythonw.exe`` 优先，避免弹控制台）；找不到时三项都是空串（调用方据此回可读错误）。
+    """
     for d in _peek_dirs():
         script = os.path.join(d, SCANNER_NAME)
         if not os.path.isfile(script):
             continue
+        # v5.1.2：脚本可能在仓库 peek/，而虚拟环境在仓库同级的 peek/.venv
+        # （本机 = D:\KataGo\peek\.venv）；两边都找不到才退回旧的 CompassistantGo 路径。
+        sibling = os.path.join(os.path.dirname(repo_root()), "peek")
         pys = [
             os.path.join(d, ".venv", "Scripts", "pythonw.exe"),
             os.path.join(d, ".venv", "Scripts", "python.exe"),
-            r"D:/KataGo/peek/.venv/Scripts/pythonw.exe",
-            r"D:/KataGo/peek/.venv/Scripts/python.exe",
+            os.path.join(sibling, ".venv", "Scripts", "pythonw.exe"),
+            os.path.join(sibling, ".venv", "Scripts", "python.exe"),
+            r"D:/CompassistantGo/peek/.venv/Scripts/pythonw.exe",
+            r"D:/CompassistantGo/peek/.venv/Scripts/python.exe",
         ]
         for py in pys:
             if os.path.isfile(py):
@@ -90,6 +108,7 @@ def _find_scanner():
 
 
 def _vlm_ready(url):
+    """VLM 是否就绪：1.5 秒内 ``GET <url>/models`` 回 200 为真；空地址 / 超时 / 任何异常都返回 ``False``。"""
     if not url:
         return False
     try:
@@ -100,6 +119,7 @@ def _vlm_ready(url):
 
 
 def _vlm_url(cfg):
+    """VLM 的 OpenAI 兼容地址：``vlm_base_url`` 优先，否则 ``http://127.0.0.1:<vlm_port>/v1``（默认 8090）。"""
     manual = str(getattr(cfg, "vlm_base_url", "") or "").strip()
     if manual:
         return manual
@@ -128,8 +148,8 @@ def ensure_vlm(cfg, wait=0.0):
             py = next((p for p in (
                 os.path.join(d, ".venv", "Scripts", "pythonw.exe"),
                 os.path.join(d, ".venv", "Scripts", "python.exe"),
-                r"D:/KataGo/peek/.venv/Scripts/pythonw.exe",
-                r"D:/KataGo/peek/.venv/Scripts/python.exe",
+                r"D:/CompassistantGo/peek/.venv/Scripts/pythonw.exe",
+                r"D:/CompassistantGo/peek/.venv/Scripts/python.exe",
             ) if os.path.isfile(p)), "")
             if py == "":
                 continue
@@ -174,16 +194,41 @@ def scan_files(cfg, timeout=300.0):
     visual = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".pdf"}
     has_visual = any(str(f.get("ext", "")).lower() in visual
                      for f in list_files(cfg).get("files", []))
-    url = ensure_vlm(cfg) if has_visual else ""
+    visual_on = has_visual and bool(getattr(cfg, "vlm_enabled", True))
+    url = ensure_vlm(cfg) if visual_on else ""
+    ocr_mode = str(getattr(cfg, "ocr_mode", "local") or "local").strip().lower()
+    if ocr_mode not in ("local", "api", "off"):
+        ocr_mode = "local"
     fd, out = tempfile.mkstemp(prefix="azure_files_", suffix=".json")
     os.close(fd)
     try:
         os.remove(out)
     except OSError:
         pass
-    argv = [py, script, "--inbox", inbox, "--out", out]
+    argv = [py, script, "--inbox", inbox, "--out", out, "--ocr-mode", ocr_mode]
     if url:
-        argv += ["--vlm-url", url, "--vlm-wait", "60"]
+        argv += ["--vlm-url", url]
+        key = str(getattr(cfg, "vlm_api_key", "") or "").strip()
+        model = str(getattr(cfg, "vlm_api_model", "") or "").strip()
+        if key:
+            argv += ["--vlm-key", key]
+        if model:
+            argv += ["--vlm-model", model]
+        try:
+            argv += ["--vlm-timeout", str(max(5.0, min(300.0, float(
+                getattr(cfg, "vlm_timeout_sec", 120.0) or 120.0))))]
+        except (TypeError, ValueError):
+            pass
+        manual = str(getattr(cfg, "vlm_base_url", "") or "").strip()
+        if manual and not bool(getattr(cfg, "vlm_auto_start", True)):
+            # 外部/云端 VLM：不等待本地预热，也禁止失败后回退本地 llama_cpp。
+            argv += ["--vlm-wait", "0"]
+            if not bool(getattr(cfg, "vlm_local_fallback", True)):
+                argv += ["--no-local-fallback"]
+        else:
+            argv += ["--vlm-wait", "60"]
+            if not bool(getattr(cfg, "vlm_local_fallback", True)):
+                argv += ["--no-local-fallback"]
     try:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         proc = subprocess.run(argv, cwd=dir_, timeout=float(timeout),

@@ -2,6 +2,9 @@
 
 逐方法移植自 AzureGoGodot/scripts/core/GameState.gd。
 """
+# 【跨文件】上游：— ｜ 下游：coords.py ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import copy
 
@@ -10,7 +13,18 @@ from .board import GoBoard
 
 
 class GameState:
+    """一局棋的**全部可变状态**：棋谱 / 棋盘 / 快照 / 逐手存档 / 事件表 / 聊天流水。
+
+    生命周期：由 ``agent.py`` 持有唯一实例（``self.st``），``reset()`` 在 ``reset_game`` 时复用
+    同一对象；``payload()`` 是推给前端的权威快照，**改字段名等于改 WS 契约**。
+    """
+
     def __init__(self):
+        """全部字段一次建齐（不留「某字段只在对局中途才存在」的隐藏状态）。
+
+        **硬约束**：新增字段必须同时在 ``reset()`` 里清空、并评估要不要进 ``payload()`` /
+        ``make_snapshot()``——前者决定前端能否看到，后者决定悔棋能不能回滚。
+        """
         self.moves = []            # 传给 KataGo 的配对序列 [["B","Q16"],["W","D4"],...]
         self.move_seq = []         # 展示/总结用的纯坐标序列 ["Q16","D4",...]
         self.board = GoBoard()     # 对应 GoBoard.gd
@@ -41,10 +55,20 @@ class GameState:
         self.finished = False
 
     def add_move(self, color, gtp):
+        """追加一手到棋谱：``moves``（配对序列）与 ``move_seq``（纯坐标）**必须同步追加**。
+
+        ``coords`` / ``prompts.board_summary`` / 前端 ``state`` 事件都按 ``move_seq`` 的下标
+        对齐「第 N 手」，只写 ``moves`` 会让两边的手数错位。
+        """
         self.moves.append([color, gtp])
         self.move_seq.append(gtp)
 
     def make_snapshot(self):
+        """在**玩家落子之前**拍一份「可完整恢复」的快照（俗手回档的还原点）。
+
+        深拷贝棋盘与所有随棋局滚动的列表；``move_notes`` / ``losses`` **故意不在快照里**——
+        它们由 ``undo`` 按 ``move_no`` 裁剪（见 ``agent.undo`` 的说明）。
+        """
         return {
             "board": self.board.clone(),
             "moves": copy.deepcopy(self.moves),
@@ -64,6 +88,13 @@ class GameState:
         return (-1, -1)
 
     def payload(self):
+        """推给前端的**权威棋盘快照**（``state`` WS 事件与所有 REST 应答共用这一份结构）。
+
+        **输出**：``stones`` 每颗子的 ``{x, y, color, last}``（``last`` 标记刚落的那一手，
+        由 ``board.stones_list`` 打点）、``move_count``、``move_seq``、``bad_moves``、``allow_pass``。
+        **硬约束**：前端 ``board.set_stones`` 只认这个结构；这里**不许**放内部字段（快照 / 存档 /
+        分析缓存），也不许做耗时计算——它在落子热路径上，每条拒绝分支都要调一次。
+        """
         return {
             "stones": self.board.stones_list(self.last_played_xy()),
             "move_count": len(self.moves),
@@ -84,6 +115,11 @@ class GameState:
             self.memory_log.pop(0)
 
     def record_bad_move(self, turn_index, gtp, reason):
+        """记一条俗手（右侧栏「俗手回档」用）：滚动保留最近 3 条，超出从队首淘汰。
+
+        与 ``losses``（完整亏损账，不截断）各写各的：这里只服务「回档」按钮的候选列表，
+        所以 ``turn_index`` 必须是指向 ``snapshots`` 的下标（``undo`` 用它取快照）。
+        """
         self.bad_moves.append({
             "turn_index": turn_index,
             "move_no": len(self.move_seq),
@@ -121,6 +157,12 @@ class GameState:
             })
 
     def reset(self):
+        """开新局：把**属于这一局**的全部状态清空（棋盘 / 棋谱 / 快照 / 逐手存档 / 事件表 / 聊天流水）。
+
+        刻意**不清**的东西：`chat_history` 之外的长期记忆（在 `memory.db`）、
+        情绪（`EmotionModel` 自己按余温回落）、画像与日程（`profile.db` / `life.db`）——
+        「重开一局」不等于「忘掉这个人」。`reset_game` 在 `agent.py` 里调用本方法。
+        """
         self.moves = []
         self.move_seq = []
         self.board = GoBoard()

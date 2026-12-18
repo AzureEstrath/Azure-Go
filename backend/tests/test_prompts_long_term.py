@@ -82,6 +82,38 @@ class MemoryServiceTest(unittest.TestCase):
             self.assertIn("我陪你", svc.recall_for("我今天有点累"))
             svc.close()
 
+    def test_remember_boardgame_writes_episode_event(self):
+        import tempfile
+        from app.memory_service import MemoryService
+        with tempfile.TemporaryDirectory() as d:
+            svc = MemoryService(self._cfg(memory_db_path=os.path.join(d, "m.db")))
+            eid = svc.remember_boardgame(
+                "科考队完成率 82%，海盗团 74%。", "科考队", "首席科学家",
+                mood={"v": 0.7, "c": 0.6, "a": 0.6})
+            self.assertGreater(eid, 0)
+            rows = svc.elements.recall_items("科考队 海盗团 深海科考", limit=3)
+            self.assertTrue(any("深海科考" in str(r.get("summary", "")) for r in rows))
+            row = svc.elements._db.execute(
+                "SELECT importance FROM episodes WHERE id = ?", (eid,)).fetchone()
+            self.assertGreaterEqual(float(row["importance"]), 0.78)
+            svc.close()
+
+    def test_remember_boardgame_writes_flat_without_elements(self):
+        """元素记忆关闭 / 装配失败时，桌游记录仍要写进扁平记忆。"""
+        import tempfile
+        from app.memory_service import MemoryService
+        with tempfile.TemporaryDirectory() as d:
+            svc = MemoryService(self._cfg(memory_db_path=os.path.join(d, "m.db")))
+            if svc.elements is not None:
+                svc.elements.close()
+            svc.elements = None
+            eid = svc.remember_boardgame(
+                "第5阶段结束，科考队完成率 82%，海盗团 74%。", "科考队", "首席科学家")
+            self.assertEqual(eid, 0)
+            rows = svc.store.recall("深海科考 科考队 获胜", 5, min_score=0.0)
+            self.assertTrue(any(r.get("tag") == "boardgame" for r in rows))
+            svc.close()
+
     def test_build_embed_fn_requires_full_config(self):
         from app.memory_service import build_embed_fn
         self.assertIsNone(build_embed_fn(self._cfg()))

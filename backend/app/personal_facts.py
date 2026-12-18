@@ -14,6 +14,9 @@
 
 本模块是**纯逻辑**：不读库、不调模型、不依赖全局状态；时间与玩家原话都由调用方注入。
 """
+# 【跨文件】上游：agent_graph.py ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import datetime
 import math
@@ -66,6 +69,7 @@ def _hour(now=None) -> int:
 
 
 def _clock(now=None) -> str:
+    """本地 ``HH:MM``；``now`` 可注入时间戳，脏值退回当前时间。"""
     try:
         ts = float(now) if now is not None else datetime.datetime.now().timestamp()
         return datetime.datetime.fromtimestamp(ts).strftime("%H:%M")
@@ -80,6 +84,11 @@ def _sentences(text) -> list:
 
 
 def _slot_of(sentence) -> str:
+    """句子里命中的餐次槽位（breakfast / lunch / dinner / late）。
+
+    只认 ``MEAL_SLOTS`` 里的餐次词（「晚饭」优先于笼统的「饭」）；都没有但出现
+    饭 / 吃 / 喝 时返回 ``meal``，完全无关返回空串。只判「说的是哪一顿」，不判吃没吃。
+    """
     for word, slot in MEAL_SLOTS.items():
         if word in sentence:
             return slot
@@ -103,6 +112,7 @@ def collect_evidence(history=None, recent_chats=None, current_text="", now=None)
     seen = set()
 
     def add(text):
+        """规整空白后追加到证据列表（空串与重复跳过，保持新 → 旧的顺序）。"""
         t = " ".join(str(text or "").split())
         if t == "" or t in seen:
             return
@@ -159,6 +169,13 @@ def _user_said(evidence, pattern) -> str:
 
 
 def _claim_meal(sentence, user_text) -> dict | None:
+    """判断这一句是不是替玩家断言「吃过某顿饭」而又没有依据。
+
+    **输入**：``sentence`` 为助手回复拆出的一句；``user_text`` 为玩家当前这句（判断是否关于玩家）。
+    **输出**：命中时返回 ``{"kind": "meal", "slot", "sentence", "negative_cue": False}``；
+    问句 / 否定句 / 没有吃喝完成态 / 主语是 Azure 自己 / 与玩家无关时返回 ``None``。
+    **硬约束**：主语只在**动词之前**找——「我刚吃完晚饭，你呢」的主语是「我」，不是玩家。
+    """
     if _QUESTION_RE.search(sentence):
         return None
     if _MEAL_NEG_RE.search(sentence):       # 「还没吃 / 不吃了」不是「刚吃过」型断言
@@ -182,6 +199,12 @@ def _claim_meal(sentence, user_text) -> dict | None:
 
 
 def _claim_other(sentence) -> dict | None:
+    """判断这一句是不是替玩家断言工作 / 睡眠 / 身体状态。
+
+    **输出**：命中 ``_WORK_RE`` / ``_SLEEP_RE`` / ``_HEALTH_RE`` 且句中出现「你 / 您 / 玩家」时
+    返回 ``{"kind": "work"|"sleep"|"health", ...}``；问句或主语不是玩家返回 ``None``。
+    **硬约束**：只做规则匹配，不判断时间是否合理（那是 ``_reason`` 的事）。
+    """
     if _QUESTION_RE.search(sentence):
         return None
     if not _SUBJECT_RE.search(sentence):
@@ -222,6 +245,14 @@ def unsupported(reply, evidence) -> dict | None:
 
 
 def _reason(claim, evidence) -> str:
+    """给一条无依据断言打原因码：``negative`` / ``time`` / ``no_source``。
+
+    **输入**：``claim`` 为 ``_claim_meal`` / ``_claim_other`` 的结果，``evidence`` 为
+    ``collect_evidence`` 的产出（含当前小时与玩家最近原话）。
+    **输出**：非餐次断言一律 ``no_source``；餐次在玩家最近说过饿了 / 没吃 / 退掉时是
+    ``negative``；当前小时不在该餐次窗口内是 ``time``；其余 ``no_source``。
+    **跨文件**：原因码供 ``correction_prompt`` 选具体的事实说法。
+    """
     hour = int((evidence or {}).get("hour", _hour()))
     if claim["kind"] != "meal":
         return "no_source"

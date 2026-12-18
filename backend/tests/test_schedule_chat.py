@@ -43,6 +43,28 @@ class ExtractTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await schedule_chat.extract(llm, "明天好忙", now=NOW), [])
         self.assertEqual(len(llm.calls), 1)
 
+    async def test_false_with_items_is_accepted_when_player_asked_to_record(self):
+        """v5.3.2：模型列出条目却写 schedule=false 时，「帮我记一下」以条目为准。"""
+        llm = StubLLM(text=(
+            '{"schedule": false, "items": [{"relative_date": "明天", "day_part": "晚上", '
+            '"time": "19:00", "end_time": "20:00", "title": "有一个活动"}]}'))
+        items = await schedule_chat.extract(
+            llm, "明天晚上19：00-20：00我有一个活动，Snowink你帮我记一下吧", now=NOW)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["start_time"], "19:00")
+        self.assertIn("活动", items[0]["title"])
+
+    async def test_false_with_items_stays_empty_without_record_request(self):
+        llm = StubLLM(text='{"schedule": false, "items": [{"time": "19:00", "title": "好忙"}]}')
+        self.assertEqual(await schedule_chat.extract(llm, "明天晚上好忙", now=NOW), [])
+
+    async def test_prompt_requires_true_when_asked_to_record(self):
+        llm = StubLLM(text='{"schedule": false}')
+        await schedule_chat.extract(llm, "明天晚上七点有个活动，帮我记一下", now=NOW)
+        prompt = str(llm.calls[0][0][-1].get("content", ""))
+        self.assertIn("不是问你自己的事", prompt)
+        self.assertIn("自相矛盾", prompt)
+
     async def test_prompt_asks_for_all_time_bearing_items(self):
         """v4.4.1：一句话里同时有「有活动」和「我打算去」时，不能只保留一个。"""
         llm = StubLLM(text='{"schedule": false}')

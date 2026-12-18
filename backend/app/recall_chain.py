@@ -10,6 +10,9 @@
 
 本模块是**纯逻辑**（不读库、不调模型、没有随机副作用），时钟 / 随机 / 情绪全部由调用方注入。
 """
+# 【跨文件】上游：agent.py ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import math
 import re
@@ -38,6 +41,11 @@ _STOP_GRAMS = {
 
 
 def _clamp01(x):
+    """夹到 ``0..1``；非数字 / 非有限值返回 ``None``（区分「没数据」与「恰好在 0」）。
+
+    ``mood_axis`` 靠这个 ``None`` 决定整条链「不触发」——拿不到情绪时宁可不搭话，
+    也不要按 0 处理成「情绪极低」而误判。
+    """
     try:
         v = float(x)
     except (TypeError, ValueError, OverflowError):

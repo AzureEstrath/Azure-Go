@@ -15,6 +15,9 @@
 ``ownership`` 是 KataGo 的逐点归属（+ = 黑）：**扁平数组、``index = y * 19 + x``、``y = 0`` 是最上面
 一行**，与内部坐标（``y = 0`` 顶行、GTP 行号 19..1）一致，无需翻转。
 """
+# 【跨文件】上游：agent_graph.py ｜ 下游：prompts.py ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 from . import prompts
 

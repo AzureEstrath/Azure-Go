@@ -44,13 +44,27 @@ func _run() -> void:
 			and cand.has(res_dir.trim_suffix("/").get_base_dir().path_join("Azure.vrm")))
 	_check("② 候选去重（没有重复项）", _unique(cand))
 
-	# —— ③ 仓库根目录的 Azure.vrm：源码运行时必须能解析到（用户提供的测试 / 打包用模型） ——
+	# —— ③ 仓库根目录的 Azure.vrm / Bordeaux.vrm：源码运行时必须能解析到 ——
 	var root_vrm := res_dir.trim_suffix("/").get_base_dir().path_join("Azure.vrm")
 	var resolved := avatar.resolve_vrm_path("Azure.vrm")
 	if FileAccess.file_exists(root_vrm):
 		_check("③ game/../Azure.vrm 存在时能被解析到", resolved == root_vrm)
 	else:
 		_check("③ 仓库根没有 VRM（跳过解析断言，仅确认不抛）", resolved == "" or FileAccess.file_exists(resolved))
+	# v5.0.2：人物自发光强度 → emission_energy（0 / 0.8 / 1.6）。
+	_check("人物自发光能量曲线：0→0、0.5→0.8、1→1.6",
+		is_zero_approx(avatar.glow_energy(0.0))
+		and is_equal_approx(avatar.glow_energy(0.5), 0.8)
+		and is_equal_approx(avatar.glow_energy(1.0), 1.6))
+	# v4.8.0：第二位助手 Bordeaux 走同一条解析路径。
+	var root_bordeaux := res_dir.trim_suffix("/").get_base_dir().path_join("Bordeaux.vrm")
+	var resolved_b := avatar.resolve_vrm_path("Bordeaux.vrm")
+	_check("⑧ Bordeaux.vrm 的候选包含工程根", avatar.vrm_candidates("Bordeaux.vrm").has(root_bordeaux))
+	if FileAccess.file_exists(root_bordeaux):
+		_check("⑧ 仓库根 Bordeaux.vrm 能被解析到", resolved_b == root_bordeaux)
+	else:
+		_check("⑧ 仓库根没有 Bordeaux.vrm（跳过解析断言，仅确认不抛）",
+			resolved_b == "" or FileAccess.file_exists(resolved_b))
 
 	# —— ④ 空 / 纯空白：没有候选、解析为空 ——
 	_check("④ 空路径没有候选", avatar.vrm_candidates("").is_empty())

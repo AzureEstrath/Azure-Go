@@ -10,6 +10,9 @@
 
 纯函数，不读写数据库；所有时间可注入，便于门卫测试。
 """
+# 【跨文件】上游：auto_plan.py、exam_plan.py、life.py、main.py 等 5 个 ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import math
 import re
@@ -50,6 +53,7 @@ _KEYWORDS = (
 
 
 def _num(v, default=0.0):
+    """转 float；非数字 / NaN / inf 退回 ``default``。"""
     try:
         f = float(v)
     except (TypeError, ValueError, OverflowError):
@@ -58,6 +62,7 @@ def _num(v, default=0.0):
 
 
 def _int(v, default=0):
+    """转 int（截断，不做四舍五入）；非数字 / ``None`` 退回 ``default``。"""
     try:
         return int(v)
     except (TypeError, ValueError, OverflowError):
@@ -65,6 +70,7 @@ def _int(v, default=0):
 
 
 def _clamp(v, lo, hi):
+    """把 ``v`` 夹到 ``[lo, hi]``（入参假定是可比数值）。"""
     return max(lo, min(hi, v))
 
 
@@ -81,6 +87,14 @@ def infer_task_type(title="", kind="task", notes=""):
 
 
 def category_prior(task_type):
+    """类别 → 起步时长先验（分钟）。
+
+    **输入**：``task_type`` 为 ``CATEGORY_PRIOR`` 的键（study / work / course 等）。
+    **输出**：该类别先验分钟数；未知 / 空类别回落 ``general``（60 分钟）。
+    **跨文件**：``default_entry`` / ``update_stats`` 与 ``auto_plan._category_target`` 用它兜底
+    样本不足时的时长目标；真实完成记录随后由 EWMA 覆盖。
+    **硬约束**：纯查表，不改内部状态、不读库。
+    """
     return float(CATEGORY_PRIOR.get(str(task_type or "general"), CATEGORY_PRIOR["general"]))
 
 
@@ -257,6 +271,13 @@ def review(history, stats, now=None):
 
 
 def _review_summary(rows, done, deferred):
+    """复盘的一句话总结（模板拼接，零额外 LLM）。
+
+    **输入**：``rows`` 为 ``review`` 产出的按类别行，``done`` / ``deferred`` 为完成与推迟总数。
+    **输出**：没有行 ⇒ 「还没有可复盘的完成记录。」；否则取 ``bias_pct`` 绝对值最大的一类，
+    偏差 ≥10% 说明该类偏慢 / 偏快与百分比，<10% 说明各类偏差都在 10% 以内。
+    **跨文件**：只被 ``review`` 调用，整句随复盘结构体一起返回。
+    """
     if not rows:
         return "还没有可复盘的完成记录。"
     worst = max(rows, key=lambda r: abs(float(r.get("bias_pct", 0.0))))

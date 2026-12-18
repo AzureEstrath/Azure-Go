@@ -8,6 +8,9 @@
 用法：
     python start_vlm_server.py [--exe ...] [--model ...] [--mmproj ...] [--port 8090]
 """
+# 【跨文件】上游：— ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 import argparse
 import ctypes
 import os
@@ -42,7 +45,7 @@ def _log(*args) -> None:
 
 
 def _find_root(start: Path) -> Path:
-    """从本脚本所在目录向上找含 models/ 的根（仓库内 models 通常在外层 D:\\KataGo，而非 AzureGo-Creative）。"""
+    """从本脚本所在目录向上找含 models/ 的根（仓库内 models 通常在外层 D:\\CompassistantGo，而非 AzureGo-Creative）。"""
     for p in [start, *start.parents]:
         if (p / "models").is_dir():
             return p

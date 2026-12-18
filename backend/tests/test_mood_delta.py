@@ -1,10 +1,11 @@
-"""结构化情绪增量：能解析则用，解析不了返回 None（由调用方回落正则）。
+"""情绪增量：纯文本解析（v5.0.3 起不再使用 function_calling）。
+
+本地 llama-server 单槽位复用「强制 tool_choice」的语法约束后，下一轮聊天会把
+``<tool_call><function=MoodDelta>…`` 原样写进气泡；因此情绪小调用与聊天共用同一条
+纯文本链：提示词要 ``[[mood:…]]``，解析失败再宽容认一次 ``<parameter=dv>`` 残形。
 
 langchain-openai 1.x 的异步路径（``ainvoke``）只认 ``http_async_client``：同步/异步两个假
 客户端（各挂一个 MockTransport）都必须注入，否则测试会真的去连 api.example.com。
-
-结构化输出走 ``method="function_calling"``（工具名即模型名 ``MoodDelta``）：1.x 的默认方法
-改发 ``response_format.json_schema``，那种形状下服务端回的是 JSON 正文而不是工具调用。
 """
 
 import asyncio
@@ -28,12 +29,10 @@ class _StubEngine:
         return {"rootInfo": {"winrate": 0.5, "scoreLead": 0.0}, "moveInfos": [], "ownership": []}
 
 
-def _tool_call_reply(args_json):
+def _text_reply(content):
     return {"id": "x", "object": "chat.completion", "created": 0, "model": "m",
-            "choices": [{"index": 0, "finish_reason": "tool_calls",
-                         "message": {"role": "assistant", "content": "",
-                                     "tool_calls": [{"id": "c1", "type": "function",
-                                                     "function": {"name": "MoodDelta", "arguments": args_json}}]}}]}
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": content}}]}
 
 
 def _client(handler):
@@ -44,55 +43,59 @@ def _client(handler):
 
 
 class MoodDeltaTest(unittest.TestCase):
-    def test_structured_parse_success(self):
+    def test_plain_text_parse_success(self):
         seen = []
 
         def handler(req):
             seen.append(json.loads(req.content.decode("utf-8")))
-            return httpx.Response(200, json=_tool_call_reply(json.dumps(
-                {"dv": 0.1, "dc": -0.05, "da": 0.2})))
+            return httpx.Response(200, json=_text_reply("[[mood:+0.10,-0.05,+0.20]]"))
 
         c = _client(handler)
         out = asyncio.run(c.mood_delta((0.5, 0.5, 0.5), "平静", "他夸我了"))
         self.assertAlmostEqual(out[0], 0.1, places=6)
         self.assertAlmostEqual(out[1], -0.05, places=6)
         self.assertAlmostEqual(out[2], 0.2, places=6)
-        # 结构化请求必须把 schema 交给服务端（function_calling：tools + 强制的 tool_choice）
-        self.assertEqual(seen[0]["tools"][0]["function"]["name"], "MoodDelta")
-        self.assertEqual(seen[0]["tool_choice"]["function"]["name"], "MoodDelta")
+        # v5.0.3：绝不能再带 tools / tool_choice（会在本地单槽位模型上残留语法约束）
+        self.assertNotIn("tools", seen[0])
+        self.assertNotIn("tool_choice", seen[0])
         # 问的是情绪增量：当前值、区域与刚刚发生的事都要在提示词里
         prompt = seen[0]["messages"][-1]["content"]
         self.assertIn("0.50", prompt)
         self.assertIn("平静", prompt)
         self.assertIn("他夸我了", prompt)
 
+    def test_tool_call_shape_tolerated(self):
+        """模型仍写成工具调用残形时也要认（不让整次情绪更新白丢）。"""
+        raw = ("<tool_call>\n<function=MoodDelta>\n<parameter=dv>\n0.10\n</parameter>\n"
+               "<parameter=dc>\n-0.05\n</parameter>\n<parameter=da>\n0.20\n</function>\n</tool_call>")
+        c = _client(lambda req: httpx.Response(200, json=_text_reply(raw)))
+        out = asyncio.run(c.mood_delta((0.5, 0.5, 0.5), "平静", "x"))
+        self.assertEqual([round(x, 4) for x in out], [0.1, -0.05, 0.2])
+
     def test_unparsable_returns_none(self):
-        c = _client(lambda req: httpx.Response(200, json={"id": "x", "object": "chat.completion",
-            "created": 0, "model": "m",
-            "choices": [{"index": 0, "finish_reason": "stop",
-                         "message": {"role": "assistant", "content": "我不知道"}}]}))
+        c = _client(lambda req: httpx.Response(200, json=_text_reply("我不知道")))
         self.assertIsNone(asyncio.run(c.mood_delta((0.5, 0.5, 0.5), "平静", "他夸我了")))
 
     def test_clamped_to_range(self):
-        c = _client(lambda req: httpx.Response(200, json=_tool_call_reply(json.dumps(
-            {"dv": 5.0, "dc": -9.0, "da": 0.0}))))
+        c = _client(lambda req: httpx.Response(200, json=_text_reply("[[mood:+5.0,-9.0,+0.0]]")))
         out = asyncio.run(c.mood_delta((0.5, 0.5, 0.5), "平静", "x"))
         self.assertEqual(out, [0.4, -0.4, 0.0])
 
     def test_nan_treated_as_zero(self):
-        """非严格服务商回 ``NaN``（Python 的 json 默认放行）：必须当 0，绝不许把情绪 NaN 掉。
+        """非严格服务商回 ``NaN``：必须当 0，绝不许把情绪 NaN 掉。
 
         比较式（``x < -DELTA_MAX`` 等）对 ``NaN`` 全为 False，漏进去会永久污染三维情绪，
         ``mood`` 事件还会发出非法的 ``NaN`` JSON。
         """
-        c = _client(lambda req: httpx.Response(200, json=_tool_call_reply(
-            '{"dv": NaN, "dc": 0.1, "da": 0.2}')))
+        raw = ("<parameter=dv>NaN</parameter><parameter=dc>0.1</parameter>"
+               "<parameter=da>0.2</parameter>")
+        c = _client(lambda req: httpx.Response(200, json=_text_reply(raw)))
         out = asyncio.run(c.mood_delta((0.5, 0.5, 0.5), "平静", "x"))
         self.assertEqual(out, [0.0, 0.1, 0.2])
 
     def test_missing_field_returns_none(self):
-        """模型漏字段（schema 校验失败）也算拿不到：静默返回 None，绝不抛给上层。"""
-        c = _client(lambda req: httpx.Response(200, json=_tool_call_reply(json.dumps({"dv": 0.1}))))
+        """模型漏字段（缺 dc / da）也算拿不到：静默返回 None，绝不抛给上层。"""
+        c = _client(lambda req: httpx.Response(200, json=_text_reply("[[mood:+0.10]]")))
         self.assertIsNone(asyncio.run(c.mood_delta((0.5, 0.5, 0.5), "平静", "x")))
 
     def test_unconfigured_base_url_never_reaches_network(self):

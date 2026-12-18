@@ -34,12 +34,28 @@ class FakeAgent extends Node:
 	var fetched: Array[String] = []
 	var reset_calls := 0
 	var reset_callback = null
+	var health_assistant := "azure"
+	var health_calls := 0
+	var history_assistant := "azure"
+	var history_items: Array = []
+	var history_calls := 0
 
 	func fetch_bytes(path: String, _method: int, _headers: Dictionary,
 			_callback: Callable, _timeout: float) -> void:
 		fetched.append(path)
 
-	func fetch_chat_history(_limit: int, _callback: Callable) -> void:
+	func fetch_health(callback: Callable) -> void:
+		health_calls += 1
+		callback.call(true, 200, {"assistant": health_assistant})
+
+	func fetch_chat_history(_limit: int, callback: Callable) -> void:
+		history_calls += 1
+		callback.call(true, 200, {"assistant": history_assistant, "items": history_items})
+
+	func fetch_mood(_callback: Callable) -> void:
+		pass
+
+	func fetch_life(_callback: Callable) -> void:
 		pass
 
 	func reset_test_data(callback: Callable) -> void:
@@ -208,6 +224,9 @@ func _test_view() -> void:
 	_check("聊天气泡不显示语气 / 动作标记",
 		last_text.text.contains("记着呢") and not last_text.text.contains("tone")
 		and not last_text.text.contains("轻轻点头"))
+	var mood_rows: int = log.get_child_count()
+	v.append_chat("assistant", "[[mood:+0.15,+0.25,+0.10]]")
+	_check("纯情绪标记不进入聊天气泡", log.get_child_count() == mood_rows)
 
 	# v4.2.6：后端历史暂时为空也不能清空当前会话；非空历史与现有消息合并、不重复。
 	var keep_n: int = log.get_child_count()
@@ -595,6 +614,15 @@ func _test_shell_static() -> void:
 		0.72, 0.16, 0.35, 0.5, 0.5, 0.58, 0.30, "下午", 0, 0.0, 0.99)
 	_check("偶尔会有长停顿", h_long > h_noise0)
 	_check("人格化节奏有上限", h_long <= 150.0)
+	# v5.0.9：主动发言习惯按助手不同（Snowink 更慢、Bordeaux 更快；纯函数参数化）。
+	var snow_params := AssistantProfiles.proactive("snowink")
+	var bdx_params := AssistantProfiles.proactive("bordeaux")
+	var h_snow: float = _shell_script.humanized_idle_delay_sec(
+		0.72, 0.16, 0.35, 0.5, 0.5, 0.58, 0.30, "下午", 0, 0.0, 0.5, snow_params)
+	var h_bdx: float = _shell_script.humanized_idle_delay_sec(
+		0.72, 0.16, 0.35, 0.5, 0.5, 0.58, 0.30, "下午", 0, 0.0, 0.5, bdx_params)
+	_check("Snowink 主动开口比 Bordeaux 慢", h_snow > h_bdx)
+	_check("主动开口参数不越上限", h_snow <= 150.0 and h_bdx >= 18.0)
 
 ## 真正装配一次 PetShell（不拉服务、不连后端）：抓「界面没建出来」这类运行时错误。
 func _test_shell_instance() -> void:
@@ -635,6 +663,7 @@ func _test_shell_instance() -> void:
 	_test_chat_schedule_note(shell)
 	_test_late_chat_reply(shell)
 	_test_test_reset(shell)
+	_test_backend_identity_gate(shell)
 	shell.queue_free()
 	await process_frame
 
@@ -662,6 +691,35 @@ func _test_test_reset(shell) -> void:
 		and is_equal_approx(shell._mood_a, 0.30))
 	shell.agent = null
 	fake_agent.free()
+
+## 双助手安全闸：后端还没切到当前助手时，旧助手的聊天记录不能画进当前窗口。
+## （v5.0.1：修「选 Azure 却看到 Bordeaux 历史」的启动竞态。）
+func _test_backend_identity_gate(shell) -> void:
+	var fake := FakeAgent.new()
+	shell.agent = fake
+	shell.cfg.assistant_id = "azure"
+	fake.health_assistant = "bordeaux"
+	shell._net_connected = true
+	shell._online = false
+	shell._backend_verified = false
+	shell._identity_checking = false
+	shell._identity_cleared = false
+	shell.view.append_chat("assistant", "Bordeaux 旧历史", 0.0)
+	shell._verify_backend_identity()
+	_check("后端身份不匹配时清空旧助手聊天", shell.view._chat_items.is_empty())
+	_check("后端身份不匹配时不放行聊天动作",
+		not shell._online and not shell._backend_verified)
+	fake.health_assistant = "azure"
+	fake.history_items = [{"user_text": "你好", "reply_text": "在呢。"}]
+	shell._verify_backend_identity()
+	_check("后端身份匹配后才加载聊天历史",
+		shell._online and shell._backend_verified
+		and shell.view._chat_items.size() == 2)
+	# 停掉可能排队的重试定时器，清理替身。
+	shell._net_connected = false
+	shell._online = false
+	shell.agent = null
+	fake.free()
 
 ## 待机 / 窥屏只允许气泡 + 预制语气；只有聊天面板这一条可以走完整语音。
 func _test_speech_policy(shell) -> void:
@@ -808,3 +866,34 @@ func _test_launcher() -> void:
 	_check("落不到任何屏时回主屏",
 		_launcher_script.screen_for_point(Vector2i(-50, -50),
 			[Rect2i(0, 0, 1920, 1080)]) == 0)
+	_check("大屏选择页保持 800×620",
+		_launcher_script.select_size_for(Vector2i(2560, 1440)) == Vector2i(800, 620))
+	_check("小屏选择页按可用高度收缩",
+		_launcher_script.select_size_for(Vector2i(1024, 600)) == Vector2i(800, 552)
+		and _launcher_script.select_size_for(Vector2i(800, 500)) == Vector2i(752, 452))
+	_check("极小屏保底 480×400（剩余交给页面滚动）",
+		_launcher_script.select_size_for(Vector2i(500, 420)) == Vector2i(480, 400))
+	# —— 双助手启动选择（v4.8.0）——
+	_check("普通启动先显示助手选择页",
+		_launcher_script.should_select(PackedStringArray([]), false))
+	_check("--assistant=... 跳过选择页",
+		not _launcher_script.should_select(PackedStringArray(["--assistant=bordeaux"]), false))
+	_check("桌宠拉起的子窗口跳过选择页",
+		not _launcher_script.should_select(PackedStringArray(["--from-pet", "--assistant=bordeaux"]), false))
+	_check("无头 / 截图不卡在交互页",
+		not _launcher_script.should_select(PackedStringArray([]), true)
+		and not _launcher_script.should_select(PackedStringArray(["--shot=x.png"]), false))
+	_check("--assistant=bordeaux 解析为 bordeaux",
+		_launcher_script.assistant_arg(PackedStringArray(["--assistant=bordeaux"])) == "bordeaux")
+	_check("--assistant 空格形式也能解析，未知值回落 azure",
+		_launcher_script.assistant_arg(PackedStringArray(["--assistant", "Bordeaux"])) == "bordeaux"
+		and _launcher_script.assistant_arg(PackedStringArray(["--assistant=unknown"])) == "azure")
+	_check("没写 --assistant 时返回空串（触发选择页）",
+		_launcher_script.assistant_arg(PackedStringArray([])) == "")
+	# —— 启动页品牌（v5.0.9）：选助手之前显示产品名，选定后才显示助手名 ——
+	_check("选择前的启动页写 CompassistantGo",
+		_launcher_script.launch_brand(true, "Azure") == "CompassistantGo"
+		and _launcher_script.launch_brand(true, "Snowink") == "CompassistantGo")
+	_check("选定后的启动页写助手名",
+		_launcher_script.launch_brand(false, "Azure") == "Azure"
+		and _launcher_script.launch_brand(false, "Snowink") == "Snowink")

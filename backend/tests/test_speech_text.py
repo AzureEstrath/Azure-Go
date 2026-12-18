@@ -6,7 +6,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app.speech_text import chunk_for_synthesis, clean_for_speech, extract_tone, split_sentences
+from app.speech_text import (chunk_for_synthesis, clean_for_speech, extract_tone,
+                             split_sentences, strip_markers, strip_non_tone_markers)
 
 
 class CleanTest(unittest.TestCase):
@@ -52,6 +53,21 @@ class CleanTest(unittest.TestCase):
 
     def test_none_input(self):
         self.assertEqual(clean_for_speech(None), "")
+
+    def test_strip_markers_for_display(self):
+        self.assertEqual(strip_markers("[[mood:+0.15,+0.25,+0.10]]"), "")
+        self.assertEqual(strip_markers("[[tone:proud]][[mood:x]] 记着呢"), "记着呢")
+        self.assertEqual(strip_markers("普通文本"), "普通文本")
+        # v5.0.5：单中括号的情绪标记同样不许进气泡（实机见过它单独成一句）
+        self.assertEqual(strip_markers("[mood:+0.15,+0.25,-0.10]"), "")
+        self.assertEqual(strip_markers("[mood:+0.1,+0.1,+0.1]那我不打扰你啦"), "那我不打扰你啦")
+        self.assertEqual(strip_markers("[这不是标记]"), "[这不是标记]")
+
+    def test_strip_non_tone_keeps_voice_tone(self):
+        self.assertEqual(strip_non_tone_markers("[[mood:+0.2,+0.2,+0.2]]"), "")
+        self.assertEqual(strip_non_tone_markers("[[tone:cheer]]好呀"), "[[tone:cheer]]好呀")
+        self.assertEqual(strip_non_tone_markers("[[tone:proud]][[mood:x]]记着呢"),
+                         "[[tone:proud]]记着呢")
 
 
 class ToneTest(unittest.TestCase):

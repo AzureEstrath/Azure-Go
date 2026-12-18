@@ -19,3 +19,6 @@
 行为对齐：tests/golden/ 存放由 Godot 端导出的期望输出（golden），
 tests/ 下的用例逐模块比对，保证「现有效果不变」。
 """
+# 【跨文件】上游：— ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+

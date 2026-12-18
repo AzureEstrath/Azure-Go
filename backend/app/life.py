@@ -12,6 +12,9 @@
 本模块不负责情绪数值的演化（那仍在 ``EmotionModel`` / 后续 PAD 层）；
 它只负责**时间**：事件序、最近互动、最近主动、最近聊天、最近对局。
 """
+# 【跨文件】上游：— ｜ 下游：association.py、schedule_learning.py ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import datetime
 import json
@@ -167,6 +170,10 @@ _TOUCH_FIELDS = {
     "game_start": ("last_interaction_ts", "last_game_ts"),
     "game_end": ("last_interaction_ts", "last_game_ts"),
     "game_move": ("last_interaction_ts", "last_game_ts"),
+    "boardgame": ("last_interaction_ts", "last_game_ts"),
+    "companion": ("last_interaction_ts",),
+    "praised": ("last_interaction_ts", "last_chat_ts"),
+    "jealous": ("last_interaction_ts",),
     "idle": ("last_proactive_ts",),
     "peer": ("last_proactive_ts",),
     "greet": ("last_proactive_ts",),
@@ -175,12 +182,18 @@ _TOUCH_FIELDS = {
 
 # 事件 → 心理慢变量增量（energy, boredom, affinity, trust, dominance）。
 # 数值刻意偏小：单次互动不该把“疲惫/无聊”一次抹平，否则又回到函数式桌宠。
+# v6.0.0：桌游 / 陪伴 / 被夸会小幅涨好感；吃醋**不扣好感**，只影响情绪，
+# 避免“表达在意 → 好感下降”的负反馈。
 _INTERACTION_EFFECTS = {
     "chat": (0.080, -0.180, 0.012, 0.004, 0.010),
     "interaction": (0.050, -0.100, 0.020, 0.010, 0.008),
     "game_start": (-0.010, -0.050, 0.002, 0.000, 0.002),
     "game_end": (-0.020, -0.030, 0.004, 0.002, 0.003),
     "game_move": (-0.002, -0.010, 0.0005, 0.000, 0.0005),
+    "boardgame": (0.010, -0.030, 0.003, 0.001, 0.002),
+    "companion": (0.008, -0.040, 0.004, 0.002, 0.002),
+    "praised": (0.060, -0.060, 0.045, 0.020, 0.015),
+    "jealous": (0.000, -0.030, 0.000, 0.000, 0.004),
     "idle": (-0.002, -0.040, 0.001, 0.000, 0.000),
     "peer": (-0.002, -0.035, 0.001, 0.000, 0.000),
     "greet": (-0.001, -0.020, 0.002, 0.000, 0.000),
@@ -262,6 +275,7 @@ def _loads(text):
 
 
 def _clamp01(v, default=0.0):
+    """数值夹到 0~1；非数字 / NaN / inf 退回 ``default``。"""
     try:
         f = float(v)
     except (TypeError, ValueError, OverflowError):
@@ -285,6 +299,7 @@ def _sanitize_mood(mood):
 
 
 def _default_state(now):
+    """初始状态字典：时间戳与五个慢变量基线；``now`` 非法时用当前墙钟。"""
     now = _as_ts(now) or time.time()
     return {
         "created_ts": now,
@@ -383,6 +398,13 @@ class LifeStore:
     """
 
     def __init__(self, db_path="", now=None):
+        """装配时间线并尝试打开库；打不开就降级为内存状态。
+
+        **输入**：``db_path`` 为空 / 全空白 ⇒ ``DEFAULT_DB_PATH``；``now`` 只作初始时间，脏值用墙钟。
+        **输出**：无；构造完成后 ``state`` 可读，``available`` 反映库是否真的打开。
+        **跨文件**：生产装配点在 ``main.py``，测试各自注入临时库路径。
+        **硬约束**：构造期不抛异常——打开 / 载入失败只打日志，内存状态继续工作。
+        """
         self._lock = threading.Lock()
         self._db = None
         self._db_path = str(db_path or "").strip() or DEFAULT_DB_PATH
@@ -394,6 +416,7 @@ class LifeStore:
 
     @property
     def available(self):
+        """库是否成功打开；``False`` ⇒ 只在内存里维护时间线，重启后不保留。"""
         return self._db is not None
 
     @property
@@ -403,6 +426,10 @@ class LifeStore:
             return self._copy_state_locked()
 
     def _copy_state_locked(self):
+        """当前状态副本；``mood`` / ``meta`` 再复制一层，调用方改不到内部状态。
+
+        调用方必须已持有 ``self._lock``（方法名带 ``locked`` 即此约定）。
+        """
         s = dict(self._state)
         s["mood"] = dict(s.get("mood") or {})
         s["meta"] = dict(s.get("meta") or {})
@@ -476,6 +503,37 @@ class LifeStore:
             self._persist_state_locked()
             return {"events": removed, "state": self._copy_state_locked()}
 
+    def reset_all_schedule(self, now=None) -> dict:
+        """一键重置日程：删除全部日程 / 课程与关联表，保留画像、棋谱与定式进度。
+
+        **输入**：``now`` 仅为兼容调用方，本方法不依赖时间。
+        **输出**：``{"removed": int}``，``removed`` 为删除前的日程 / 课程条数。
+        **跨文件**：只在 ``main.py`` 的 ``POST /api/testing/reset``（``all=true``）里调用。
+        **硬约束**：任何 SQL 异常只打日志、不上抛；关联表缺失（旧库）也忽略。
+        """
+        with self._lock:
+            if self._db is None:
+                return {"removed": 0}
+            try:
+                cur = self._db.execute("SELECT COUNT(*) FROM schedule_items")
+                removed = int(cur.fetchone()[0] or 0)
+                self._db.execute("DELETE FROM schedule_items")
+            except Exception as e:          # noqa: BLE001
+                print("[Life] 清空日程失败（已忽略）：%s" % e)
+                return {"removed": 0}
+            # 关联表 / 统计表在旧库里可能不存在：逐张尝试，缺表不算错误。
+            for table in ("schedule_assoc", "schedule_kind_stats"):
+                try:
+                    self._db.execute("DELETE FROM %s" % table)
+                except Exception:            # noqa: BLE001
+                    pass
+            try:
+                self._db.commit()
+            except Exception as e:          # noqa: BLE001
+                print("[Life] 清空日程提交失败（已忽略）：%s" % e)
+                return {"removed": 0}
+        return {"removed": removed}
+
     def recent_events(self, limit=20):
         """最近事件（新 → 旧）；库不可用返回 ``[]``。"""
         try:
@@ -531,12 +589,14 @@ class LifeStore:
     def _schedule_row(r):
         """一行日程 → dict（列顺序与 ``SCHEDULE_COLS`` 一致；旧行缺列时用默认值兜底）。"""
         def _num(v, d=0):
+            """行内数值 → int；转换失败退回 ``d``（旧行缺列 / 脏值）。"""
             try:
                 return int(v)
             except (TypeError, ValueError, OverflowError):
                 return d
 
         def _text(i):
+            """取第 ``i`` 列文本；越界或空值返回空串（旧行短于当前列数时兜底）。"""
             return str(r[i] or "") if len(r) > i else ""
 
         return {
@@ -1416,6 +1476,7 @@ class LifeStore:
             self._persist_state_locked()
 
     def close(self):
+        """关闭底层库并置空引用；重复调用 / 关闭失败都只忽略，不抛异常。"""
         with self._lock:
             db, self._db = self._db, None
             if db is not None:
@@ -1427,6 +1488,13 @@ class LifeStore:
     # ================= 内部 =================
 
     def _open(self):
+        """建目录、打开 SQLite、建表并做旧库迁移 / 去重；失败只降级为内存。
+
+        **输入**：``self._db_path``（构造时已定），无参。
+        **输出**：无；成功时 ``self._db`` 是连接，失败时为 ``None``。
+        **硬约束**：``check_same_thread=False`` + 连接级超时，并发由 ``self._lock`` 串行化；
+        建目录 / 连接 / PRAGMA / 迁移任一步失败都整体回退到内存，绝不上抛。
+        """
         try:
             d = os.path.dirname(os.path.abspath(self._db_path))
             if d and not os.path.isdir(d):
@@ -1521,6 +1589,13 @@ class LifeStore:
             print("[Life] 日程表升级失败（继续用旧列）：%s" % e)
 
     def _load(self, now=None):
+        """从 ``life_state``（id=1）载入状态；没有记录则落一份默认状态。
+
+        **输入**：``now`` 为可选参考时间，脏值用墙钟。
+        **输出**：无；结果写入 ``self._state``，并把进程不在时流逝的慢变量结转到现在。
+        **跨文件**：读到的 JSON 交给 ``_sanitize_state``，写回统一走 ``_persist_state_locked``。
+        **硬约束**：库不可用 / 读取异常 ⇒ 退回 ``_default_state``，不抛异常。
+        """
         if self._db is None:
             return
         try:
@@ -1589,6 +1664,14 @@ class LifeStore:
             self._state[key] = _clamp01(cur + float(delta), 0.0)
 
     def _persist_state_locked(self):
+        """把当前状态整份写进 ``life_state``（id=1）；只存 state JSON，不写事件。
+
+        **输入**：无参，读 ``self._state``；调用方必须已持有 ``self._lock``。
+        **输出**：无；库不可用直接返回，写失败只打日志。
+        **跨文件**：``touch`` / ``tick`` / ``save_mood`` / ``reset_chat_state`` / ``_load`` 都会调用；
+        ``life_events`` 由 ``touch`` 单独插入，本方法不碰事件表。
+        **硬约束**：``INSERT OR REPLACE`` 单行覆盖，绝不抛异常打断调用方。
+        """
         if self._db is None:
             return
         try:

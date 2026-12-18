@@ -6,6 +6,9 @@
 KataGo 由独立的云服务提供（见 ``katago_service/``）：这里只存服务地址、鉴权 token 与超时，
 不再解析引擎可执行文件 / 模型 / 配置的路径。
 """
+# 【跨文件】上游：main.py ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import json
 import os
@@ -15,6 +18,33 @@ import os
 # `P(A) ≤ P(B)`、`p = 1.0` 时她**恒偏航**，正是 spec §5-C 要防的「变成乱下」。
 # 0.2 的余量：`P(A) ≥ 0.8 > P(B) ≤ 0.133`，且比默认 `drift_max=0.08` 宽一倍多，够用不越界。
 DRIFT_MAX_LIMIT = 0.2
+
+# —— 多助手（v4.8.0，v5.0.9 加入 Snowink）——
+# 后端进程一次只服务一位助手：环境变量 `COMPASSISTANT_ASSISTANT`（兼容 `AZURE_ASSISTANT`）
+# 优先，其次 `config.json` 的 `assistant_id`，缺省 azure。数据按助手分库，见 `_apply_assistant`。
+ASSISTANT_NAMES = {"azure": "Azure", "bordeaux": "Bordeaux", "snowink": "Snowink"}
+ASSISTANT_TAGS = {
+    "azure": "温柔 · 含蓄 · 青蓝与宣纸",
+    "bordeaux": "成熟 · 克制 · 酒红与暗金",
+    "snowink": "温柔 · 平淡 · 素白与雨青",
+}
+
+
+def normalize_assistant(v) -> str:
+    """助手 id 归一化：转字符串、去空白、转小写；空值 / 未知值一律退回 ``"azure"``。"""
+    s = str(v or "").strip().lower()
+    return s if s in ASSISTANT_NAMES else "azure"
+
+
+def _backend_dir() -> str:
+    """backend 目录的绝对路径（本文件位于 ``backend/app/``，取上级目录）。"""
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _repo_dir() -> str:
+    """仓库根目录（``backend`` 的上一级）；共享日程网页在 ``<repo>/site``。"""
+    return os.path.dirname(_backend_dir())
+
 
 
 def _clamp01(v, fallback):
@@ -35,6 +65,15 @@ def _int_clamped(v, fallback, lo, hi):
 
 class AzureConfig:
     def __init__(self):
+        """构造默认配置：所有字段先填代码默认值，读盘与分库在 ``load`` 里完成。
+
+        输出：可直接使用的配置对象（后端各模块按属性读取）。
+        **硬约束**：构造期**不碰磁盘**——不读 config.json、不建 data 目录、不打开任何库；
+        脏值兜底与夹紧统一在 ``_apply`` / ``_apply_assistant`` 侧处理。
+        """
+        self.assistant_id = "azure"              # 当前后端服务的助手；由启动环境变量 / 配置决定
+        self.assistant_name = "Azure"
+        self.assistant_tagline = ASSISTANT_TAGS["azure"]
         self.katago_url = "http://127.0.0.1:8100"   # KataGo 云服务地址（与 katago_service 默认端口一致）
         self.katago_token = ""                      # Bearer token；留空＝不鉴权（本机回环调试）
         self.katago_timeout_ms = 45000              # 单次 /analyze 超时（代码默认，v3.8.0：30000 → 45000，给深搜那一次留余量；随包 game/config.json 仍写 30000）
@@ -74,6 +113,15 @@ class AzureConfig:
         # 生命时间线（拟人化 P0）：留空＝<backend>/data/life.db；与其它库一样只存路径、不在这里碰盘。
         # 这条时间线始终装配（不受 memory_enabled 影响）——它是跨重启的“时间事实”，不是可选记忆。
         self.life_db_path = ""
+        # 定式族计数库（v4.8.0 起可随助手隔离；留空＝<backend>/data/joseki_progress.db）
+        self.joseki_db_path = ""
+        # —— 另一位助手的近况（v4.8.0）——
+        # 只读对方的 persona / 棋谱索引 / 生命事件元数据，写进自己的长期记忆；默认开。
+        # 间隔 / 情绪阈值 / 重复写入冷却都在 cross_assistant 模块内再夹一次。
+        self.cross_assistant_enabled = True
+        self.cross_assistant_interval_min = 20      # 活动变化后的最短写入间隔（分钟）
+        self.cross_assistant_mood_interval_min = 45 # 只有情绪变化时的最短写入间隔
+        self.cross_assistant_mood_delta = 0.12      # 情绪三维的最大变化阈值（低于它不重写）
         # 资料箱：桌宠右键「资料与日程」扫描的文件夹；留空＝<repo>/assistant_files/inbox。
         self.assistant_inbox = ""
         # 自动排班 / 到点提醒 / 留档（v4.1.0）：自动排班只管待定与之前自动排过的任务。
@@ -81,6 +129,9 @@ class AzureConfig:
         self.auto_plan_days = 7
         # 聊天里由 Azure 自己判断是否排入日程（v4.2.0）；关闭时聊天与旧版逐字一致。
         self.schedule_chat_enabled = True
+        # v5.0.2：共享日程网页同步目录（每次扫描 / 排班 / 反馈后写 schedule.json + messages.json）
+        # v5.1.0：网页已并入仓库 site/；仍可用 config.json 的 schedule_site_dir 覆盖。
+        self.schedule_site_dir = os.path.join(_repo_dir(), "site")
         self.schedule_reminder_enabled = True
         self.schedule_archive_days = 7
         self.schedule_retention_days = 30
@@ -145,7 +196,7 @@ class AzureConfig:
         self.embed_base_url = ""            # HTTP OpenAI 兼容 embedding 地址
         self.embed_model = ""               # HTTP 模型名 / 本地模型的向量指纹（留空=按文件名）
         self.embed_api_key = ""             # 本机 HTTP 服务可空（占位 key 由客户端补）
-        self.embed_local_model = ""         # 本地 GGUF 路径（如 D:\KataGo\models\qwen3-Embedding.gguf）
+        self.embed_local_model = ""         # 本地 GGUF 路径（如 D:\CompassistantGo\models\qwen3-Embedding.gguf）
         self.embed_local_gpu_layers = 0     # 0=CPU（不与主 LLM 抢显存）；-1=全部层上 GPU
         self.embed_local_threads = 8
         self.embed_local_ctx = 512
@@ -189,6 +240,22 @@ class AzureConfig:
         self.tts_aliyun_sample_rate = 24000   # CosyVoice3 系引擎的 mp3 只认 24000（22050 会被 400 拒）
         self.tts_aliyun_volume = 50         # 0~100，合成侧音量（播放音量是客户端的 tts_volume）
         self.tts_aliyun_tn = True           # 文本归一化：把「12345」读成口语，默认开
+        # —— 窥屏 / 资料扫描的视觉能力（v6.0.5：API 版把本地 VLM/OCR 全部换成云端 API）——
+        # 本机版：vlm_base_url 留空、vlm_auto_start=True → 由 peek/start_vlm_server.py 拉起 llama-server；
+        # API 版：vlm_base_url 填云端 OpenAI 兼容地址、vlm_auto_start=False、vlm_api_key/vlm_api_model 填好；
+        # OCR 走本地 RapidOCR/PaddleOCR（API 版默认也保留本地：硬件压力小）；可选 ocr_mode=api 交给云端 VLM 读屏。
+        self.vlm_enabled = True
+        self.vlm_base_url = ""
+        self.vlm_auto_start = True
+        self.vlm_port = 8090
+        self.vlm_exe = ""
+        self.vlm_model = ""                 # 本机 llama-server 的 GGUF 路径（local 模式）
+        self.vlm_mmproj = ""
+        self.vlm_api_key = ""               # 云端 VLM 的 API Key（支持环境变量 AZURE_VLM_API_KEY）
+        self.vlm_api_model = ""             # 云端 VLM 模型 id（local 模式留空，payload 用 "vlm"）
+        self.vlm_local_fallback = True      # 云端 VLM 失败时是否允许回退本地 CPU llama_cpp（API 版关掉）
+        self.ocr_mode = "local"             # local / api / off（API 版默认保留本地 OCR：硬件压力小）
+        self.vlm_timeout_sec = 120.0
         # —— 提示词自定义（留空则用内置 Azure 人设）——
         self.prompt_system = ""
         self.prompt_user_name = "玩家"
@@ -199,6 +266,14 @@ class AzureConfig:
 
     @classmethod
     def load(cls, path=None):
+        """读 config.json 并返回装配好的配置对象。
+
+        输入：可选路径；缺省依次看环境变量 ``AZURE_CONFIG`` → ``<当前工作目录>/config.json``
+        → ``<backend>/config.json``，取第一个存在的文件。
+        输出：:class:`AzureConfig` 实例；文件缺失 / 解析失败 / 顶层不是对象时保留全部代码默认值。
+        跨文件：``main.py`` 启动时调用；``_apply`` 逐项读字段，``_apply_assistant`` 定助手与分库路径。
+        硬约束：读盘失败只降级、不抛异常；无论有没有配置文件，最后都会跑一次 ``_apply_assistant``。
+        """
         c = cls()
         if path is None:
             env = os.environ.get("AZURE_CONFIG", "")
@@ -220,11 +295,90 @@ class AzureConfig:
                 c._path = path
                 c._raw = d
                 c._apply(d)
+        c._apply_assistant(c._raw)
         return c
 
+    def _apply_assistant(self, d=None):
+        """按助手应用默认值、配置覆盖与分库路径（只改路径字段，不碰磁盘）。"""
+        d = d if isinstance(d, dict) else {}
+        env = os.environ.get("COMPASSISTANT_ASSISTANT", "") or os.environ.get("AZURE_ASSISTANT", "")
+        raw = env or d.get("assistant_id", self.assistant_id)
+        self.assistant_id = normalize_assistant(raw)
+        self.assistant_name = ASSISTANT_NAMES[self.assistant_id]
+        self.assistant_tagline = ASSISTANT_TAGS[self.assistant_id]
+        one = {}
+        all_asst = d.get("assistants")
+        if isinstance(all_asst, dict):
+            maybe = all_asst.get(self.assistant_id)
+            if isinstance(maybe, dict):
+                one = maybe
+        if self.assistant_id == "azure":
+            prompt = one.get("prompt_system", d.get("prompt_system", self.prompt_system))
+        else:
+            # 全局 prompt_system 是用户给 Azure 的定制；不能套到 Bordeaux 身上。
+            prompt = one.get("prompt_system", "")
+        self.prompt_system = str(prompt or "")
+        if one.get("tts_voice") is not None:
+            self.tts_voice = str(one.get("tts_voice"))
+        if one.get("tts_local_voice") is not None:
+            self.tts_local_voice = str(one.get("tts_local_voice"))
+        if one.get("tts_pitch") is not None:
+            try:
+                self.tts_pitch = float(one.get("tts_pitch"))
+            except (TypeError, ValueError):
+                pass
+        elif self.assistant_id == "bordeaux":
+            # 全局 tts_local_voice 是 Azure 的音色（通常是 azure 克隆）；Bordeaux 默认换一个，
+            # 避免两位助手用同一条声线。要改就在 assistants.bordeaux.tts_local_voice 覆盖。
+            self.tts_local_voice = "中文女"
+            self.tts_pitch = 0.98
+        elif self.assistant_id == "snowink":
+            # Snowink 用轻量女声里更平的一条；音高略低，避免听起来像 Bordeaux。
+            self.tts_local_voice = "nvsheng"
+            self.tts_pitch = 0.99
+        # 思维与说话长度也按助手给默认（v5.0.9）：Snowink 温柔平淡、围棋是副业，
+        # 默认「适中」长度；Azure / Bordeaux 保持全局配置（旧行为不变）。
+        if one.get("think_mode") is not None:
+            try:
+                self.llm_think_mode = max(0, min(2, int(float(one.get("think_mode")))))
+            except (TypeError, ValueError):
+                pass
+        elif self.assistant_id == "snowink":
+            self.llm_think_mode = 1
+        if one.get("reply_style") is not None:
+            try:
+                self.reply_style = max(0, min(2, int(float(one.get("reply_style")))))
+            except (TypeError, ValueError):
+                pass
+        elif self.assistant_id == "snowink":
+            self.reply_style = 1
+        # 身份隔离：azure 继续用旧的 backend/data/*.db；其余助手用 backend/data/<id>/*.db。
+        if self.assistant_id != "azure":
+            base = os.path.join(_backend_dir(), "data", self.assistant_id)
+            if not str(self.memory_db_path or "").strip():
+                self.memory_db_path = os.path.join(base, "memory.db")
+            if not str(self.life_db_path or "").strip():
+                self.life_db_path = os.path.join(base, "life.db")
+            if not str(self.profile_db_path or "").strip():
+                self.profile_db_path = os.path.join(base, "profile.db")
+            if not str(self.game_db_path or "").strip():
+                self.game_db_path = os.path.join(base, "games.db")
+            if not str(self.joseki_db_path or "").strip():
+                self.joseki_db_path = os.path.join(base, "joseki_progress.db")
+
+
     def _apply(self, d):
-        self.katago_url = str(d.get("katago_url", self.katago_url))
-        self.katago_token = str(d.get("katago_token", self.katago_token))
+        """把配置字典逐项写进本对象（``load`` 内部调用，也可单独用于热更新）。
+
+        输入：已解析的 JSON 字典（调用方保证是 dict）。输出：就地修改属性，无返回值。
+        跨文件：字段名与 ``game/config.json`` 模板、前端 ``AzureConfig.gd`` 保持同名。
+        硬约束：脏值一律退回 ``__init__`` 的默认值或夹到安全区间、不抛；
+        布尔开关**只认 JSON 的 true / false**——字符串 ``"false"`` 按脏值处理（保留默认）。
+        """
+        self.katago_url = (str(os.environ.get("AZURE_KATAGO_URL", "") or "").strip()
+                           or str(d.get("katago_url", self.katago_url)))
+        self.katago_token = (str(os.environ.get("AZURE_KATAGO_TOKEN", "") or "").strip()
+                             or str(d.get("katago_token", self.katago_token)))
         self.katago_timeout_ms = int(d.get("katago_timeout_ms", self.katago_timeout_ms))
         self.max_visits = int(d.get("max_visits", self.max_visits))
         # 预测线 A/B/C 那一次分析的深度**下限**（修复轮 1 起**只增不减**）：调用点取
@@ -265,6 +419,24 @@ class AzureConfig:
         self.persona_enabled = v if isinstance(v, bool) else self.persona_enabled
         v = d.get("aesthetic_enabled")
         self.aesthetic_enabled = v if isinstance(v, bool) else self.aesthetic_enabled
+        # 另一位助手近况（v4.8.0）：开关只认 JSON true/false；三个阈值夹到安全区间。
+        v = d.get("cross_assistant_enabled")
+        self.cross_assistant_enabled = v if isinstance(v, bool) else self.cross_assistant_enabled
+        try:
+            self.cross_assistant_interval_min = max(5, min(720, int(
+                d.get("cross_assistant_interval_min", self.cross_assistant_interval_min))))
+        except (TypeError, ValueError):
+            pass
+        try:
+            self.cross_assistant_mood_interval_min = max(15, min(1440, int(
+                d.get("cross_assistant_mood_interval_min", self.cross_assistant_mood_interval_min))))
+        except (TypeError, ValueError):
+            pass
+        try:
+            self.cross_assistant_mood_delta = max(0.05, min(0.50, float(
+                d.get("cross_assistant_mood_delta", self.cross_assistant_mood_delta))))
+        except (TypeError, ValueError):
+            pass
         v = d.get("persona_relationship_enabled")
         self.persona_relationship_enabled = v if isinstance(v, bool) else self.persona_relationship_enabled
         v = d.get("persona_address_name")
@@ -274,6 +446,9 @@ class AzureConfig:
         self.game_db_path = str(d.get("game_db_path", self.game_db_path))
         self.life_db_path = str(d.get("life_db_path", self.life_db_path))
         self.assistant_inbox = str(d.get("assistant_inbox", self.assistant_inbox))
+        v = d.get("schedule_site_dir")
+        if isinstance(v, str) and v.strip() != "":
+            self.schedule_site_dir = v.strip()
         v = d.get("auto_plan_enabled")
         self.auto_plan_enabled = v if isinstance(v, bool) else self.auto_plan_enabled
         try:
@@ -353,9 +528,13 @@ class AzureConfig:
             self.adaptive_difficulty_spread = max(0, min(2, int(d.get("adaptive_difficulty_spread", 1))))
         except (TypeError, ValueError):
             self.adaptive_difficulty_spread = 1
-        self.llm_base_url = str(d.get("llm_base_url", self.llm_base_url))
-        self.llm_model = str(d.get("llm_model", self.llm_model))
-        self.llm_api_key = str(d.get("llm_api_key", self.llm_api_key))
+        # 环境变量优先（部署 API 版时不把 Key 写进 config.json；变量不存在时照常读文件）。
+        def _env(name, key, fallback=""):
+            return str(os.environ.get(name, "") or "").strip() or str(d.get(key, fallback))
+
+        self.llm_base_url = _env("AZURE_LLM_BASE_URL", "llm_base_url", self.llm_base_url)
+        self.llm_model = _env("AZURE_LLM_MODEL", "llm_model", self.llm_model)
+        self.llm_api_key = _env("AZURE_LLM_API_KEY", "llm_api_key", self.llm_api_key)
         if "llm_think_mode" in d:
             self.llm_think_mode = max(0, min(2, int(d.get("llm_think_mode", self.llm_think_mode))))
         else:
@@ -388,9 +567,9 @@ class AzureConfig:
         self.memory_db_path = str(d.get("memory_db_path", self.memory_db_path))
         mode = str(d.get("embed_mode", self.embed_mode) or "auto").strip().lower()
         self.embed_mode = mode if mode in ("auto", "local", "http", "off") else "auto"
-        self.embed_base_url = str(d.get("embed_base_url", self.embed_base_url))
-        self.embed_model = str(d.get("embed_model", self.embed_model))
-        self.embed_api_key = str(d.get("embed_api_key", self.embed_api_key))
+        self.embed_base_url = _env("AZURE_EMBED_BASE_URL", "embed_base_url", self.embed_base_url)
+        self.embed_model = _env("AZURE_EMBED_MODEL", "embed_model", self.embed_model)
+        self.embed_api_key = _env("AZURE_EMBED_API_KEY", "embed_api_key", self.embed_api_key)
         self.embed_local_model = str(d.get("embed_local_model", self.embed_local_model))
         self.embed_query_prefix = str(d.get("embed_query_prefix", self.embed_query_prefix))
         self.embed_local_gpu_layers = _int_clamped(
@@ -415,9 +594,9 @@ class AzureConfig:
             self.embed_timeout = 10.0
         self.tts_enabled = bool(d.get("tts_enabled", self.tts_enabled))
         self.tts_mode = str(d.get("tts_mode", self.tts_mode))
-        self.tts_base_url = str(d.get("tts_base_url", self.tts_base_url))
-        self.tts_model = str(d.get("tts_model", self.tts_model))
-        self.tts_api_key = str(d.get("tts_api_key", self.tts_api_key))
+        self.tts_base_url = _env("AZURE_TTS_BASE_URL", "tts_base_url", self.tts_base_url)
+        self.tts_model = _env("AZURE_TTS_MODEL", "tts_model", self.tts_model)
+        self.tts_api_key = _env("AZURE_TTS_API_KEY", "tts_api_key", self.tts_api_key)
         self.tts_voice = str(d.get("tts_voice", self.tts_voice))
         try:
             self.tts_speed = max(0.0, float(d.get("tts_speed", self.tts_speed)))
@@ -449,7 +628,8 @@ class AzureConfig:
         except (TypeError, ValueError):
             self.tts_local_timeout_sec = 120.0
         self.tts_aliyun_ws_url = str(d.get("tts_aliyun_ws_url", self.tts_aliyun_ws_url))
-        self.tts_aliyun_api_key = str(d.get("tts_aliyun_api_key", self.tts_aliyun_api_key))
+        self.tts_aliyun_api_key = _env("AZURE_TTS_ALIYUN_API_KEY", "tts_aliyun_api_key",
+                                       self.tts_aliyun_api_key)
         self.tts_aliyun_voice = str(d.get("tts_aliyun_voice", self.tts_aliyun_voice))
         self.tts_aliyun_format = str(d.get("tts_aliyun_format", self.tts_aliyun_format))
         try:
@@ -462,6 +642,28 @@ class AzureConfig:
         except (TypeError, ValueError):
             self.tts_aliyun_volume = 50
         self.tts_aliyun_tn = bool(d.get("tts_aliyun_tn", self.tts_aliyun_tn))
+        # —— 窥屏 / 资料扫描（v6.0.5）：以前后端 config 没读 vlm_*，file_service 永远当成「本机自启」，
+        #    即使 config.json 写了云端 vlm_base_url 也会去拉本地 llama-server；这里补齐同一套字段。 ——
+        v = d.get("vlm_enabled")
+        self.vlm_enabled = v if isinstance(v, bool) else self.vlm_enabled
+        v = d.get("vlm_auto_start")
+        self.vlm_auto_start = v if isinstance(v, bool) else self.vlm_auto_start
+        v = d.get("vlm_local_fallback")
+        self.vlm_local_fallback = v if isinstance(v, bool) else self.vlm_local_fallback
+        self.vlm_base_url = _env("AZURE_VLM_BASE_URL", "vlm_base_url", self.vlm_base_url).strip()
+        self.vlm_port = _int_clamped(d.get("vlm_port", self.vlm_port), self.vlm_port, 1024, 65535)
+        self.vlm_exe = str(d.get("vlm_exe", self.vlm_exe)).strip()
+        self.vlm_model = str(d.get("vlm_model", self.vlm_model)).strip()
+        self.vlm_mmproj = str(d.get("vlm_mmproj", self.vlm_mmproj)).strip()
+        self.vlm_api_key = _env("AZURE_VLM_API_KEY", "vlm_api_key", self.vlm_api_key).strip()
+        self.vlm_api_model = _env("AZURE_VLM_MODEL", "vlm_api_model", self.vlm_api_model).strip()
+        om = str(d.get("ocr_mode", self.ocr_mode) or "local").strip().lower()
+        self.ocr_mode = om if om in ("local", "api", "off") else "local"
+        try:
+            self.vlm_timeout_sec = max(5.0, min(300.0, float(d.get(
+                "vlm_timeout_sec", self.vlm_timeout_sec))))
+        except (TypeError, ValueError):
+            self.vlm_timeout_sec = 120.0
         self.prompt_system = str(d.get("prompt_system", self.prompt_system))
         self.prompt_user_name = str(d.get("prompt_user_name", self.prompt_user_name))
         pn = d.get("prompt_phase_notes")

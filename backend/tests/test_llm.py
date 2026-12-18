@@ -141,8 +141,13 @@ class ChatTest(unittest.TestCase):
                          "唔...我脑子有点转不过来了")
         self.assertEqual(len(calls), 1)
 
-    def test_length_finish_with_empty_content_retries_without_budget(self):
-        """推理段烧光预算（finish_reason=length + 空 content）⇒ 去掉输出上限重试一次，台词照常。"""
+    def test_length_finish_with_empty_content_retries_with_doubled_budget(self):
+        """推理段烧光预算（finish_reason=length + 空 content）⇒ 上限翻倍重试一次，台词照常。
+
+        v5.0.5：重试必须**保留基础扩展字段**（`enable_thinking:false` 这类关思考开关）。
+        原来发空扩展字段 ⇒ 既没有上限、又丢掉关思考开关，本地默认会思考的模型会一路想到
+        上下文尽头，最后把乱码当台词（`9 # This : |6 ! l!`）。
+        """
         seen = []
 
         def handler(req):
@@ -159,7 +164,10 @@ class ChatTest(unittest.TestCase):
                          "重试后的台词")
         self.assertEqual(len(seen), 2)
         self.assertIn("max_tokens", seen[0])
-        self.assertNotIn("max_tokens", seen[1])        # 重试这一次不许再带上限
+        self.assertIn("max_tokens", seen[1])           # 重试也必须带上限（不许无界生成）
+        self.assertGreater(seen[1]["max_tokens"], seen[0]["max_tokens"])
+        self.assertEqual(seen[1].get("chat_template_kwargs"),
+                         seen[0].get("chat_template_kwargs"))   # 关思考开关不许在重试里丢掉
 
     def test_length_finish_retry_also_empty_falls_back(self):
         """重试仍空 ⇒ 落兜底台词（只重试一次，不许循环）。"""
@@ -416,6 +424,35 @@ class ChatTest(unittest.TestCase):
         c.think_mode = 2
         self.assertEqual(c._budget(100, False), 100 + REASON_HEADROOM_DEFAULT + 800)
         self.assertEqual(c._budget(100, True), 100)   # no_think 优先：强思考也不追加
+
+    def test_mood_delta_uses_plain_text_not_tools(self):
+        """v5.0.3：情绪小调用必须走**纯文本**（不再强制 tool_choice）。
+
+        实机故障：本地 llama-server 单槽位复用强制工具语法后，下一轮聊天会原样吐出
+        ``<tool_call><function=MoodDelta>…``；这里锁定请求体里没有 tools，且两种回复形态都能解析。
+        """
+        seen = []
+
+        def handler(req):
+            seen.append(json.loads(req.content.decode("utf-8")))
+            return httpx.Response(200, json=_reply("[[mood:+0.10,-0.05,+0.20]]"))
+
+        c = _client(handler)
+        out = asyncio.run(c.mood_delta((0.5, 0.5, 0.5), "平静", "聊了几句"))
+        self.assertEqual(out, [0.1, -0.05, 0.2])
+        self.assertNotIn("tools", seen[0])
+        self.assertNotIn("tool_choice", seen[0])
+
+    def test_mood_delta_tolerates_tool_call_shape(self):
+        """模型仍写成工具调用残形时也要认：不让整次情绪更新白丢。"""
+        raw = ("<tool_call>\n<function=MoodDelta>\n<parameter=dv>\n0.10\n</parameter>\n"
+               "<parameter=dc>\n0.05\n</parameter>\n<parameter=da>\n0.15\n</function>\n</tool_call>")
+        c = _client(lambda req: httpx.Response(200, json=_reply(raw)))
+        self.assertEqual(asyncio.run(c.mood_delta((0.5, 0.5, 0.5), "平静", "x")), [0.1, 0.05, 0.15])
+
+    def test_mood_delta_unparsable_returns_none(self):
+        c = _client(lambda req: httpx.Response(200, json=_reply("嗯嗯")))
+        self.assertIsNone(asyncio.run(c.mood_delta((0.5, 0.5, 0.5), "平静", "x")))
 
 
 class ChainTest(unittest.TestCase):

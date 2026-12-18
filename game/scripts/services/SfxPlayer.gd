@@ -1,3 +1,5 @@
+## 【跨文件】上游：—
+## 　　　　　下游：—
 class_name SfxPlayer
 extends Node
 ## 对局音效（v3.11.5）：落子 / 提子 / 虚着 / 终局。
@@ -24,6 +26,7 @@ var _players: Array[AudioStreamPlayer] = []
 var _next := 0
 var _stone_last := -1
 
+## 入树：按清单预加载全部音效，并建好 4 个轮转播放器
 func _ready() -> void:
 	for name in SOUND_FILES.keys():
 		var list: Array = []
@@ -72,6 +75,7 @@ func sound_count(name: String) -> int:
 	var arr = _streams.get(name, [])
 	return arr.size() if typeof(arr) == TYPE_ARRAY else 0
 
+## 停掉全部播放器（关音效 / 退出场景时用）
 func stop_all() -> void:
 	for p in _players:
 		p.stop()

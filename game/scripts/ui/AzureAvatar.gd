@@ -1,3 +1,5 @@
+## 【跨文件】上游：—
+## 　　　　　下游：—
 class_name AzureAvatar
 extends Node3D
 ## Azure 的 VRM 化身：加载 VRM → 摆成鸭子坐（W 坐）→ 呼吸/眨眼/表情/视线跟随，头发与裙摆随风场摆动
@@ -13,6 +15,8 @@ const SIT_HIP_H := 0.19          # 坐下后髋部离地高度（模型米制；
 
 var vrm_path := "Azure.vrm"
 var scale_factor := 13.5         # 棋盘 1 格 = 1 世界单位，化身按此比例缩到「同伴」尺寸
+## 张嘴类表情的幅度（v5.0.9）：Snowink 摸头笑会张得太大，按助手调低；1.0 = 原始。
+var mouth_open_scale := 1.0
 var floor_y := -0.6              # 地面高度（与棋盘底面一致）
 var seat_z := -15.2              # 坐在棋盘对面（远端之后；裙摆/手都不越过棋盘边线）
 var wind_source: Node = null     # 提供 wind_at(pos) -> Vector3（空间风场）
@@ -37,6 +41,10 @@ var _axis_z: Dictionary = {}           # idx -> 世界 Z 轴（歪头横滚）�
 var _anim_idx: Dictionary = {}         # 骨骼名 -> idx（动画高频访问，避免每帧查名字）
 
 var _chains: Array = []          # [{pos, amp, bones: [{idx, axis, move_dir, level, theta, vel, k, c, base}]}]
+# 人物自发光（v5.0.2）：复制 VRM 材质后统一叠 emission；0 = 关闭，不改变原外观。
+var _glow_mats: Array = []
+var _glow_seen: Dictionary = {}
+var _glow_value := 0.0
 var _t := 0.0
 var _blink_wait := 2.5
 var _blink_t := -1.0
@@ -54,7 +62,7 @@ const PITCH_UP_CHEST := 0.18     # 10°（合计约 46°）
 const PITCH_DOWN_HEAD := 0.35    # 低头上限 20°
 const PITCH_DOWN_NECK := 0.09    # 5°
 const PITCH_DOWN_CHEST := 0.14   # 8°（合计约 33°）
-const PITCH_BIAS := 0.12         # 整体视线略抬 7°，避免显得一直盯着盘面
+const PITCH_BIAS := 0.20         # 整体视线略抬 11.5°，避免显得一直盯着盘面（v5.0.2 抬高）
 const YAW_EYE := 0.20            # 眼球附加 11°
 const PITCH_EYE := 0.14
 const GAZE_GREET_SEC := 1.4      # 开局先正对玩家看一眼，再交给鼠标跟随
@@ -93,6 +101,8 @@ var _tilt_phase_until := 0.0
 var _tilt_active := false
 var _tilt_debug := 0.0                 # 调试：常驻歪头角（--tilt= 传入度数）
 
+## 节点入场：加载 VRM；成功后建骨骼索引、落位、摆鸭子坐、记基底 pose 与世界轴、
+## 建风场链、刷新注视支点与常态表情，并记下深夜对表时刻。加载失败只告警，`ok` 保持假
 func _ready() -> void:
 	var err := _load()
 	if err != "":
@@ -153,6 +163,9 @@ static func resolve_vrm_path(path: String) -> String:
 			return cand
 	return ""
 
+## 解析并实例化 VRM：找路径 → 读字节 → GLTFDocument 生成场景 → 收集骨骼 / 眨眼表情 / 表情形状
+## → 复制脸部材质（供脸红）→ 解析发与裙摆弹簧 → 按 `scale_factor` 缩放挂进场景树 → 应用自发光。
+## 成功返回空串，失败返回可读错误文案（不抛）
 func _load() -> String:
 	var path := resolve_vrm_path(vrm_path)
 	if path == "":
@@ -182,7 +195,7 @@ func _load() -> String:
 			if nm == "Fcl_EYE_Close":
 				_face = mi
 				_blink_shape = i
-			if nm.begins_with("Fcl_ALL_"):
+			if nm.begins_with("Fcl_"):
 				_expr_shapes[nm] = i
 		if _face != null and not _expr_shapes.is_empty():
 			for si in mesh.get_surface_count():          # 脸部材质复制一份：脸红靠染色叠加
@@ -195,10 +208,13 @@ func _load() -> String:
 	_spring_defs = _parse_springs(bytes)
 	scene.scale = Vector3.ONE * scale_factor
 	add_child(scene)
+	_collect_glow(scene)
+	_apply_glow()
 	if _face == null:
 		push_warning("[Avatar] 未找到眨眼表情（Fcl_EYE_Close），将跳过眨眼")
 	return ""
 
+## 递归扫场景：记下第一个 Skeleton3D，并把所有 MeshInstance3D 收进 `meshes`
 func _collect(n: Node, meshes: Array) -> void:
 	if n is Skeleton3D:
 		_skel = n as Skeleton3D
@@ -206,6 +222,54 @@ func _collect(n: Node, meshes: Array) -> void:
 		meshes.append(n)
 	for c in n.get_children():
 		_collect(c, meshes)
+
+## 收集所有可发光的 VRM 材质：复制一份挂成 surface override，避免改到共享资源。
+## 脸部材质已经因脸红复制过，直接复用那份 override。
+func _collect_glow(n: Node) -> void:
+	if n is MeshInstance3D:
+		var mi := n as MeshInstance3D
+		var mesh := mi.mesh
+		if mesh != null:
+			for si in mesh.get_surface_count():
+				var mat: Material = mi.get_surface_override_material(si)
+				if mat == null:
+					mat = mesh.surface_get_material(si)
+				if mat is BaseMaterial3D:
+					var bm := mat as BaseMaterial3D
+					if mi.get_surface_override_material(si) == null:
+						bm = bm.duplicate() as BaseMaterial3D
+						mi.set_surface_override_material(si, bm)
+					var key := bm.get_instance_id()
+					if not _glow_seen.has(key):
+						_glow_seen[key] = true
+						_glow_mats.append(bm)
+	for c in n.get_children():
+		_collect_glow(c)
+
+## 0..1 的人物自发光；1.0 约等于 emission_energy 1.6（材质原色 + 纹理）。
+static func glow_energy(v: float) -> float:
+	return clampf(v, 0.0, 1.0) * 1.6
+
+## 人物自发光 0..1：夹紧后立即重刷所有已收集材质（0 = 关闭，只影响化身，不碰棋盘 / UI）
+func set_glow(v: float) -> void:
+	_glow_value = clampf(v, 0.0, 1.0)
+	_apply_glow()
+
+## 把当前 `_glow_value` 写进材质：大于 0.01 才开 emission，纹理取 albedo、能量按 `glow_energy` 换算
+func _apply_glow() -> void:
+	for m in _glow_mats:
+		var bm := m as BaseMaterial3D
+		if bm == null:
+			continue
+		bm.emission_enabled = _glow_value > 0.01
+		if not bm.emission_enabled:
+			continue
+		if bm.albedo_texture != null:
+			bm.emission_texture = bm.albedo_texture
+			bm.emission = Color(1, 1, 1)
+		else:
+			bm.emission = Color(bm.albedo_color.r, bm.albedo_color.g, bm.albedo_color.b)
+		bm.emission_energy_multiplier = glow_energy(_glow_value)
 
 ## 从 GLB 的 JSON chunk 中取 VRMC_springBone 链定义（发/裙摆）
 func _parse_springs(bytes: PackedByteArray) -> Array:
@@ -239,6 +303,7 @@ func _parse_springs(bytes: PackedByteArray) -> Array:
 
 # ================= 骨骼与姿态工具 =================
 
+## 建骨骼索引：记录每根骨的 rest 局部 / 全局旋转、骨骼名 → 索引，以及世界朝向在局部系里的表示
 func _build_rig() -> void:
 	var n := _skel.get_bone_count()
 	for i in n:
@@ -252,6 +317,7 @@ func _build_rig() -> void:
 			continue
 		_dir_local[i] = (_rest_global_rot[i] as Quaternion).inverse() * dir_world
 
+## 骨骼 rest 全局旋转：沿父骨递归累乘，算过就缓存；摆姿与视线轴都以它为基准
 func _rest_global(i: int) -> Quaternion:
 	if _rest_global_rot.has(i):
 		return _rest_global_rot[i]
@@ -283,6 +349,7 @@ func _bone_axis_world(i: int) -> Vector3:
 		return (rest_i - _skel.get_bone_global_rest(p).origin).normalized()
 	return Vector3.ZERO
 
+## 判断两根骨是否同族（J_Bip 对 J_Bip / J_Sec 对 J_Sec），用于挑「主链子骨」
 static func _same_family(a: String, b: String) -> bool:
 	if a.begins_with("J_Bip"):
 		return b.begins_with("J_Bip")
@@ -310,6 +377,7 @@ func _cur_global_xform(i: int) -> Transform3D:
 		return _cur_global_xform(p) * local
 	return local
 
+## 写骨骼 pose 旋转：先记进 `_posed`（摆姿阶段的全局推算依赖这份缓存）再提交给骨架
 func _set_pose(idx: int, pose_rot: Quaternion) -> void:
 	_posed[idx] = pose_rot
 	_skel.set_bone_pose_rotation(idx, pose_rot)
@@ -336,6 +404,8 @@ func _aim(bone_name: String, target: Vector3) -> void:
 
 # ================= 鸭子坐 =================
 
+## 摆鸭子坐（W 坐）：躯干微前倾、双臂垂到腿上、大腿外展小腿折回，
+## 末尾把腿加粗一点并铺开裙摆
 func _pose_w_sit() -> void:
 	# 躯干：微微前倾，朝向棋盘
 	_aim("J_Bip_C_Spine", Vector3(0, 1, 0.16))
@@ -465,6 +535,7 @@ func _build_axes() -> void:
 
 # ================= 风场驱动的发/裙摆摆动 =================
 
+## 建发 / 裙摆的摆动链：按弹簧定义挑骨，算出摆动轴与弹簧 / 阻尼系数，有效骨数 ≥2 才收录
 func _build_chains() -> void:
 	var reference_wind := Vector3(1, 0, -0.35).normalized()
 	for def in _spring_defs:
@@ -515,6 +586,7 @@ func _chain_wind(pos: Vector3) -> Vector3:
 
 # ================= 放置与动画 =================
 
+## 落位：按坐姿髋高把化身放到 `floor_y` 上、坐在 `seat_z`（棋盘对面）
 func _place() -> void:
 	position = Vector3(0.0, floor_y - (HIP_H_MODEL - SIT_HIP_H) * scale_factor, seat_z)
 
@@ -549,6 +621,8 @@ func pat_zone_world() -> Array:
 			out.append(p)
 	return out
 
+## 每帧驱动：五分钟对一次表切深夜节奏，再依次推进歪头、呼吸与视线、发裙摆动、眨眼 / 表情 / 脸红
+## （动画用的 delta 上限 0.05，卡顿时姿势不跳）
 func _process(delta: float) -> void:
 	if not ok:
 		return
@@ -636,6 +710,7 @@ func _anim_pose(bone_name: String, breath_ang: float, yaw: float, pitch: float, 
 		q = q * Quaternion(_axis_z.get(idx, Vector3(0, 0, 1)), roll)
 	_skel.set_bone_pose_rotation(idx, q)
 
+## 只在基底 pose 上叠一个单轴旋转（呼吸用）；骨骼名不认识就跳过
 func _breath_pose(bone_name: String, axis: Vector3, ang: float) -> void:
 	var idx: int = _anim_idx.get(bone_name, -1)
 	if idx < 0 or not _base_pose.has(idx):
@@ -674,6 +749,7 @@ func _animate_sway(dt: float) -> void:
 				(d["base"] as Quaternion) * Quaternion(d["axis"] as Vector3, theta))
 			prev = theta
 
+## 眨眼：睁 → 闭 → 睁的小时间线写进眨眼形变；间隔随唤醒度收紧、深夜拉长，偶尔连眨两下
 func _animate_blink(delta: float) -> void:
 	if _face == null or _blink_shape < 0:
 		return
@@ -720,6 +796,7 @@ func set_speaking(v: bool) -> void:
 func debug_tilt(deg: float) -> void:
 	_tilt_debug = deg_to_rad(deg)
 
+## 歪头小动作：调试角优先；闲置 / 说话时随机起止一次横滚，其余时间慢慢回正
 func _animate_tilt(dt: float) -> void:
 	if absf(_tilt_debug) > 1e-4:
 		_tilt_cur = _tilt_debug
@@ -751,13 +828,18 @@ func set_thinking(v: bool) -> void:
 	_expr_thinking = v
 	_update_baseline()
 
+## 刷新常态表情底：思考中或没有表情形状时留空（中性），否则给「闭嘴微笑」一个基线权重。
+## v5.0.9：不再用 Fcl_ALL_Fun 做基线——它会把嘴一直撑开；改用嘴部的 MTH_Neutral / MTH_Up。
 func _update_baseline() -> void:
 	_expr_baseline.clear()
 	if _expr_thinking or _expr_shapes.is_empty():
 		return
-	var smile := int(_expr_shapes.get("Fcl_ALL_Fun", -1))    # 常态微微笑
+	var neutral := int(_expr_shapes.get("Fcl_MTH_Neutral", -1))
+	if neutral >= 0:
+		_expr_baseline[neutral] = 0.55
+	var smile := int(_expr_shapes.get("Fcl_MTH_Up", -1))
 	if smile >= 0:
-		_expr_baseline[smile] = 0.28
+		_expr_baseline[smile] = 0.10
 
 # —— 脸红：这个 VRM 没有 blush 形变，用脸部材质叠一层淡粉近似 ——
 var _blush_cur := 0.0
@@ -768,6 +850,7 @@ var _blush_mats: Array = []              # [StandardMaterial3D, 原始 albedo_co
 func set_blush(v: bool) -> void:
 	_blush_target = 1.0 if v else 0.0
 
+## 脸红：把 `_blush_cur` 平滑逼近目标，再按比例把脸部材质的 albedo 往淡粉偏
 func _animate_blush(dt: float) -> void:
 	if _blush_mats.is_empty():
 		return
@@ -783,12 +866,42 @@ func _animate_blush(dt: float) -> void:
 ## 三维情绪区域的持续表情层（由 Main 在 mood_changed 时下发）：morph 名 → 权重（≤3 个）
 ## 非空时取代常态微笑成为表情底；一次性表情（play_expression）叠加其上、优先显示。
 ## 切换时把即将退场的形状留一点「余温」，一两秒内再退干净——不瞬间换脸。
+##
+## v5.0.9：后端下发的 Fcl_ALL_* 是「整张脸」的复合形，其中 Fun / Joy / Surprised 会一直把嘴撑开。
+## 这里拆成眼 / 眉 / 嘴三个分量，嘴部只用 MTH_Up（闭嘴微笑）/ MTH_Small / MTH_Sorrow 这类小幅度形，
+## 让三位助手在常态、以及挂着情绪时都保持闭嘴。
+const MOOD_PART_MAP := {
+	"Fcl_ALL_Neutral": {"Fcl_MTH_Neutral": 0.60},
+	"Fcl_ALL_Fun": {"Fcl_EYE_Fun": 1.0, "Fcl_BRW_Fun": 1.0, "Fcl_MTH_Up": 0.35},
+	"Fcl_ALL_Joy": {"Fcl_EYE_Joy": 0.85, "Fcl_BRW_Joy": 1.0, "Fcl_MTH_Up": 0.45},
+	"Fcl_ALL_Surprised": {"Fcl_EYE_Surprised": 1.0, "Fcl_BRW_Surprised": 1.0,
+		"Fcl_MTH_Small": 0.35},
+	"Fcl_ALL_Sorrow": {"Fcl_EYE_Sorrow": 1.0, "Fcl_BRW_Sorrow": 1.0, "Fcl_MTH_Sorrow": 0.45},
+	"Fcl_ALL_Angry": {"Fcl_EYE_Angry": 1.0, "Fcl_BRW_Angry": 1.0, "Fcl_MTH_Angry": 0.60},
+}
+
+## 把后端下发的整脸复合形拆成眼 / 眉 / 嘴分量；未登记的形（以后新增）原样保留。
+func _mood_parts(morphs: Dictionary) -> Dictionary:
+	var out := {}
+	for nm in morphs.keys():
+		var key := str(nm)
+		var w := float(morphs[nm])
+		if MOOD_PART_MAP.has(key):
+			for part in MOOD_PART_MAP[key].keys():
+				var v := float(MOOD_PART_MAP[key][part]) * w
+				if not out.has(part) or float(out[part]) < v:
+					out[part] = v
+		else:
+			out[key] = w
+	return out
+
 func set_mood(morphs: Dictionary) -> void:
 	var next := {}
-	for nm in morphs.keys():
+	var parts := _mood_parts(morphs)
+	for nm in parts.keys():
 		var idx := int(_expr_shapes.get(str(nm), -1))
 		if idx >= 0:
-			next[idx] = float(morphs[nm])
+			next[idx] = float(parts[nm])
 	_mood_ghost.clear()
 	if not _mood_targets.is_empty() and not next.is_empty() and not _expr_thinking and not _serious:
 		for k in _mood_targets.keys():
@@ -840,22 +953,29 @@ func clear_expression() -> void:
 	_expr_t = 0.0
 	_expr_targets.clear()
 
+## 表情时间线表：按 kind 返回 [[形状名, 目标值, 上升, 保持, 回落], …]，不认识给空数组。
+## v5.0.9：Joy / Surprised / Fun 这类张嘴形按 `mouth_open_scale` 缩放（Snowink 摸头笑不张大嘴）。
 func _expr_steps_for(kind: String) -> Array:
+	var steps: Array = []
 	match kind:
 		"delight":
-			return [["Fcl_ALL_Joy", 0.90, 0.30, 1.6, 0.55]]
+			steps = [["Fcl_ALL_Joy", 0.90, 0.30, 1.6, 0.55]]
 		"pleased":
-			return [["Fcl_ALL_Fun", 0.80, 0.35, 1.3, 0.55]]      # 比常态微笑明显一档
+			steps = [["Fcl_ALL_Fun", 0.80, 0.35, 1.3, 0.55]]      # 比常态微笑明显一档
 		"puzzled":
-			return [["Fcl_ALL_Surprised", 0.50, 0.25, 0.5, 0.40]]
+			steps = [["Fcl_ALL_Surprised", 0.50, 0.25, 0.5, 0.40]]
 		"worried":
-			return [["Fcl_ALL_Surprised", 0.85, 0.20, 0.5, 0.30], ["Fcl_ALL_Sorrow", 0.50, 0.50, 1.2, 0.70]]
+			steps = [["Fcl_ALL_Surprised", 0.85, 0.20, 0.5, 0.30], ["Fcl_ALL_Sorrow", 0.50, 0.50, 1.2, 0.70]]
 		"sad":
-			return [["Fcl_ALL_Sorrow", 0.55, 0.50, 1.6, 0.80]]
+			steps = [["Fcl_ALL_Sorrow", 0.55, 0.50, 1.6, 0.80]]
 		"laugh":
-			return [["Fcl_ALL_Joy", 0.85, 0.18, 0.8, 0.50]]
-	return []
+			steps = [["Fcl_ALL_Joy", 0.85, 0.18, 0.8, 0.50]]
+	for s in steps:
+		if str(s[0]) in ["Fcl_ALL_Joy", "Fcl_ALL_Surprised", "Fcl_ALL_Fun"]:
+			s[1] = float(s[1]) * clampf(mouth_open_scale, 0.0, 1.0)
+	return steps
 
+## 把当前表情步骤的目标写进 `_expr_targets`；阶段越界即目标清零（表情自然回落）
 func _apply_expr_stage() -> void:
 	_expr_targets.clear()
 	if _expr_stage >= _expr_queue.size():
@@ -868,6 +988,8 @@ func _apply_expr_stage() -> void:
 	if not _expr_cur.has(idx):
 		_expr_cur[idx] = 0.0
 
+## 每帧混合表情：底 = 情绪持续层（思考中让位）或常态微笑，叠加一次性步骤目标，
+## 再按固定速率逼近已写值；退场的形状慢慢回零
 func _animate_expression(dt: float) -> void:
 	# 目标 = 情绪区域持续层（思考中让位给中性）或常态基线 ∪ 当前表情步骤（步骤优先）
 	var targets: Dictionary = {}
@@ -918,12 +1040,14 @@ func _animate_expression(dt: float) -> void:
 			_expr_cur[idx] = cur
 			_write_shape(idx, cur)
 
+## 把某个表情权重写进脸部网格的 blend shape（夹在 0..1）；没有脸部网格就什么都不做
 func _write_shape(idx: int, v: float) -> void:
 	if _face != null:
 		_face.set_blend_shape_value(idx, clampf(v, 0.0, 1.0))
 
 # ================= 调试 =================
 
+## 调试输出：打印缩放 / 位置、几根关键骨的世界坐标，以及裙摆的离地 / 越界检查值
 func debug_dump() -> void:
 	if not ok:
 		print("[avatar] 未加载")

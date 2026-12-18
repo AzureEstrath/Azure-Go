@@ -1,3 +1,5 @@
+## 【跨文件】上游：—
+## 　　　　　下游：—
 class_name Ambience
 extends Node3D
 ## 环境：只保留空间风场（自用版去掉了地板 / 护栏 / 山水背景）。
@@ -11,6 +13,7 @@ extends Node3D
 var _t := 0.0
 var _dir := Vector3(1, 0, -0.35).normalized()
 
+## 每帧更新基础风向（两个低频正弦叠加）——本节点不画东西，风由布料 / 头发采样。
 func _process(delta: float) -> void:
 	_t += delta
 	# 基础风向缓慢偏转（两个低频正弦叠加），避免机械感

@@ -8,6 +8,9 @@
 - 没有日期的条目保留为「待定」，不硬塞到今天；没有时间的日期条目按「全天」存 09:00；
 - 本模块不直接写库：调用方拿 ``normalize_items`` 的结果去 ``LifeStore.upsert_schedule``。
 """
+# 【跨文件】上游：main.py、schedule_chat.py ｜ 下游：schedule_learning.py ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import datetime
 import json
@@ -71,6 +74,7 @@ _SENDER_RE = re.compile(
 
 
 def _clip(text, limit):
+    """压掉多余空白并按字符数截断；真截了才加省略号，``limit <= 0`` 返回空串。"""
     s = " ".join(str(text or "").split())
     if limit <= 0:
         return ""
@@ -233,6 +237,12 @@ def _event_time_range(line):
 
 
 def _event_noise_line(line):
+    """判断一行文本是否是无信息噪声（不进备注）。
+
+    **输入**：单行 OCR / 聊天文本。
+    **输出**：``True`` ⇒ 纯钟点、群昵称 / 发送人、地点或章节标题行、去掉日期时间后什么都不剩等。
+    **硬约束**：纯规则、零 IO；带 ``【】`` 的注意事项不算噪声，留给正文。
+    """
     s = str(line or "").strip()
     if s == "" or _CLOCK_ONLY_RE.match(s):
         return True
@@ -259,6 +269,10 @@ def _event_noise_line(line):
 
 
 def _clean_event_title(text):
+    """把候选标题清洗成活动名：去掉【】、日期、星期、时段、时间与「将于 / 定于」等套话。
+
+    输出：去标点后的短标题，可能为空串（再由 ``_is_event_title`` 判有效性）。
+    """
     s = str(text or "").strip()
     s = re.sub(r"【[^】]*】", "", s)
     s = _DATE_MD_RE.sub("", s)
@@ -274,6 +288,12 @@ def _clean_event_title(text):
 
 
 def _is_event_title(title, text, allow_generic=False):
+    """判断清洗后的标题能否当活动名。
+
+    **输入**：``title`` 为 ``_clean_event_title`` 的结果；``text`` 只作签名占位（当前未使用）；
+    ``allow_generic=True`` 时允许不含活动词（公告【…】标题）。
+    **输出**：长度 2~40 且（含 ``_EVENT_WORDS`` 活动词，或 allow_generic 且 ≥4 字）⇒ ``True``。
+    """
     if title == "" or len(title) < 2 or len(title) > 40:
         return False
     if any(w in title for w in _EVENT_WORDS):
@@ -283,6 +303,7 @@ def _is_event_title(title, text, allow_generic=False):
 
 
 def _clean_event_location(text):
+    """清洗地点：去掉「地点：」前缀与「举行 / 集合」等尾词、标点，最多保留 30 字。"""
     s = str(text or "").strip()
     s = re.sub(r"^(?:地点|场地|地址|位置)\s*[:：]\s*", "", s)
     s = re.sub(r"(?:举行|举办|开展|进行|集合|参观)$", "", s).strip()
@@ -291,6 +312,10 @@ def _clean_event_location(text):
 
 
 def _event_location(lines, flat):
+    """从公告里找地点：先按行匹配「地点：…」，再在整段里找「在…举行」的说法。
+
+    输出：清洗后的地点字符串；两种写法都没有时返回空串。
+    """
     # 先按 OCR 行读「地点：篮球场」——行尾天然断开，不会把下一句并进地点。
     for line in lines:
         m = _LOCATION_RE.search(str(line or ""))
@@ -337,6 +362,11 @@ def _event_time_window(flat, date_end):
 
 
 def _event_title(flat, date_start, date_end, time_start):
+    """按三种写法依次取活动标题，抽不到返回空串。
+
+    ① 群公告的【标题】（跳过「【考试时间】」这类字段名）；② 日期与时间之间的短句；
+    ③ 日期前最后一句。每个候选都先清洗，再交给 ``_is_event_title`` 判有效性。
+    """
     limit = time_start if time_start is not None else min(len(flat), date_end + 140)
     # ① 群公告的【标题】（跳过「【考试时间】」这类字段名）。
     for m in _HEADING_RE.finditer(flat[:limit]):
@@ -362,6 +392,13 @@ def _event_title(flat, date_start, date_end, time_start):
 
 
 def _event_notes(lines, title, location):
+    """把公告里还有信息量的行拼成备注。
+
+    **输入**：OCR / 聊天分行文本、已定标题与地点。
+    **输出**：去重后以 `` | `` 连接的备注，截到 ``NOTES_MAX``；与标题 / 地点 / 时间重复、
+    寒暄或纯名字的行丢弃。
+    **硬约束**：被截图换行切断的同一段会拼回去，``【…】`` 另起一段；只做文本整理，不改时间信息。
+    """
     out, seen = [], set()
     first_heading = next((i for i, x in enumerate(lines) if "【" in str(x or "")),
                          len(lines))
@@ -431,6 +468,7 @@ def _event_from_text(text, ref, allow_past=False):
     duration = max(5, min(24 * 60, end - start))
 
     def _clock(minutes):
+        """当天分钟数 → ``HH:MM``；跨天按 24 小时取模。"""
         minutes %= 24 * 60
         return "%02d:%02d" % (minutes // 60, minutes % 60)
 
@@ -475,6 +513,7 @@ def fallback_event_items(scan, now=None):
 
 
 def _norm_event_key(title):
+    """标题归一：去掉【】、通知 / 公告 / 报名 / 安排 / 关于等通用词与标点，供去重比对。"""
     s = str(title or "")
     s = re.sub(r"【[^】]*】", "", s)
     s = re.sub(r"(通知|公告|报名|安排|关于)", "", s)
@@ -483,11 +522,20 @@ def _norm_event_key(title):
 
 
 def _title_grams(title):
+    """归一标题的相邻二字片段集合；不足两字返回空集合（用于模糊同事件判断）。"""
     s = _norm_event_key(title)
     return {s[i:i + 2] for i in range(len(s) - 1)} if len(s) >= 2 else set()
 
 
 def _raw_same_event(a, b):
+    """两条原始条目是否指向同一件事（规则比对，不调模型）。
+
+    **输入**：``a`` / ``b`` 为 ``_event_from_text`` 或 LLM 的条目 dict（title / date / time / location）。
+    **输出**：同日且标题互相包含、或标题二元组重叠 ≥2 且时间不冲突 / 一方没给时间、
+    或同日同时刻同地点 ⇒ ``True``。
+    **跨文件**：只被 ``merge_event_fallback`` 调用，用来把补抽结果并进 LLM 条目而不是重复添加。
+    **硬约束**：日期缺失视为「不冲突」；标题或地点证据不足时不合并（避免「篮球赛 / 足球赛」误并）。
+    """
     ta, tb = _norm_event_key(a.get("title", "")), _norm_event_key(b.get("title", ""))
     ad, bd = str(a.get("date") or ""), str(b.get("date") or "")
     same_date = not ad or not bd or ad == bd
@@ -758,6 +806,7 @@ def drop_past_source_items(items, scan, now=None):
 
 
 def _int_cn(v):
+    """中文数字（``八`` / ``十一`` / ``二十三``）→ int；阿拉伯数字原样转，认不出返回 ``None``。"""
     s = str(v or "").strip()
     if s.isdigit():
         try:
@@ -818,6 +867,12 @@ def _parse_period(raw):
 
 
 def _parse_date(raw, ref):
+    """把模型给的日期说法落成本地 ``datetime.date``；认不出返回 ``None``。
+
+    支持：今天 / 明天 / 后天、下周X / 周X / 星期X / 礼拜X、``YYYY-MM-DD``、``M月D日``。
+    裸「周X」取最近的下一个（当天就取下周）；没写年份且已过去 180 天以上按明年算。
+    **硬约束**：空值 / ``null`` /「无」「待定」与非法日期一律 ``None``，不猜成今天。
+    """
     s = str(raw or "").strip()
     if s == "" or s.lower() in ("null", "none", "无", "待定"):
         return None
@@ -889,6 +944,11 @@ def _adjust_time_for_day_part(tm, day_part):
 
 
 def _parse_time(raw):
+    """把「下午三点半」这类时刻解析成 ``datetime.time``；认不出返回 ``None``。
+
+    支持 ``HH:MM`` / ``HH点MM`` 与「上午 / 下午 / 傍晚 / 晚上 / 夜里 / 凌晨」前缀：
+    下午类且小时 < 12 时补 12，凌晨 12 点归 0。空值 / ``null`` /「无」「待定」与越界都返回 ``None``。
+    """
     s = str(raw or "").strip()
     if s == "" or s.lower() in ("null", "none", "无", "待定"):
         return None
@@ -983,6 +1043,17 @@ def _parse_deadline(raw, ref):
 
 
 def _parse_item(raw, ref, source):
+    """一条原始 LLM / OCR 条目 → 可写库的日程 dict；不是 dict 或没有标题返回 ``None``。
+
+    **输入**：``raw`` 为模型输出的单条（title / date / relative_date / weekday / period / time /
+    end_time / location / priority / duration_min / deadline / refine_id 等）；``ref`` 是解析
+    相对日期的本地基准时刻；``source`` 为默认来源。
+    **输出**：``normalize_items`` 与 ``LifeStore.upsert_schedule`` 共用的字段形状——``start_ts``
+    （0=待定）、``when_text``、``date``、``weekday``（-1=未知）、节次区间、``kind`` / ``task_type`` 等。
+    **跨文件**：``normalize_items`` 逐条调用后去重排序，结果交给 ``life.LifeStore.upsert_schedule``。
+    **硬约束**：只有带**节次**的条目才算 ``course``；只有日期没有时刻的普通任务补 23:59 截止；
+    所有脏值退回默认值，绝不抛异常。
+    """
     if not isinstance(raw, dict):
         return None
     title = _clip(raw.get("title", raw.get("name", raw.get("summary", ""))), TITLE_MAX)
@@ -1116,6 +1187,7 @@ def _parse_item(raw, ref, source):
 
 
 def _norm_title(text):
+    """标题归一：去掉空白、括号、【】与常见标点，供 ``normalize_items`` 的去重键使用。"""
     return re.sub(r"[\s（）()【】\[\]·,，.。:：\-—/]+", "", str(text or ""))
 
 

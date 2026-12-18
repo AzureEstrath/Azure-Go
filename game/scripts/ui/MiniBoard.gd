@@ -1,3 +1,5 @@
+## 【跨文件】上游：—
+## 　　　　　下游：—
 class_name MiniBoard
 extends Control
 ## 棋谱库右侧的 2D 小棋盘（v3.11.5）：只画木盘 / 网格 / 星位 / 棋子 / 最后一手朱砂圈。
@@ -5,14 +7,17 @@ extends Control
 
 var stones: Array = []
 
+## Godot 回调：忽略鼠标并裁剪溢出（小棋盘只作预览，不接交互）。
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	clip_contents = true
 
+## 传入棋子数组（[{x, y, c, last}]）并触发重绘。
 func set_stones(values: Array) -> void:
 	stones = values
 	queue_redraw()
 
+## 程序化绘制：木盘底、19×19 网格与星位、黑白棋子，最后一手再套一圈朱砂。
 func _draw() -> void:
 	var side := minf(size.x, size.y)
 	if side <= 0.0:

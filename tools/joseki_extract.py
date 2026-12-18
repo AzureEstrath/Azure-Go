@@ -22,6 +22,9 @@
 不联网、不起进程、不读环境变量、不 `parse_args()`——单测可以在没有引擎、没有网、没有环境变量的
 机器上只 import 三个纯函数。
 """
+# 【跨文件】上游：— ｜ 下游：coords.py ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import sys
 from pathlib import Path

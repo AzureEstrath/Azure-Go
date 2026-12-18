@@ -21,6 +21,9 @@
 工作线程上，别直接塞进 ``async def``。构造期**不碰磁盘**：只有写路径（``bump`` / ``unbump`` /
 ``forget_all``）才按需建目录与库；读路径（``seen``）**不建目录**，但父目录存在时 ``sqlite3.connect`` 会顺手建出一个**空库文件**（行为无害：没记录本来就等于 0），库文件在但还没表时顺手补一次建表。
 """
+# 【跨文件】上游：— ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import contextlib
 import os

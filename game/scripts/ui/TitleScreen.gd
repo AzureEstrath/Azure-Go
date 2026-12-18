@@ -1,3 +1,5 @@
+## 【跨文件】上游：—
+## 　　　　　下游：—
 class_name TitleScreen
 extends Control
 ## 主界面（深色封面，v3.11.3）。
@@ -26,7 +28,17 @@ signal quit_pressed
 var _primary: Button = null
 var _hint: Label = null
 var _quit_btn: Button = null
+var _mark_label: Label = null
+var _name_label: Label = null
+var _title_label: Label = null
+var _sub_label: Label = null
 
+## 双助手（v4.8.0）：Main 在 add_child 前写入；默认仍是 Azure。
+var assistant_name := "Azure"
+var assistant_tagline := "青蓝色 · 永恒十七岁 · 天才少女"
+var assistant_mark := "A"
+
+## Godot 回调：铺满父级（必须带 offsets，否则纸幕 0×0）、挡住棋盘点击、建封面并先隐藏。
 func _ready() -> void:
 	# 必须用 `set_anchors_and_offsets_preset`：`set_anchors_preset` 会保留当前尺寸（这里是 0），
 	# 于是 offsets 变成 -父宽/-父高，纸幕实际是 0×0（v3.11.2 实机截图发现的坑）。
@@ -35,82 +47,128 @@ func _ready() -> void:
 	_build()
 	visible = false                              # 由 Main 的 open()/close() 控制
 
+## 建封面：淡墨遮罩 + 左侧刊首卡（徽标 / 标题 / 关键词 / 三键 / 提示 / 落款）。
 func _build() -> void:
-	# ① 淡淡的深色遮罩：只做一层「远看」的空气感，棋盘与化身必须看得清
+	# ① 空气层：让棋盘还在，但退成一块安静的背景。
 	var veil := ColorRect.new()
 	veil.name = "Veil"
-	veil.color = Color(GufengTheme.PAPER.r, GufengTheme.PAPER.g, GufengTheme.PAPER.b, 0.40)
-	veil.set_anchors_preset(Control.PRESET_FULL_RECT)
+	# 浅色主题的棋盘背景已经提亮：这里用很淡的深墨压一层，让封面卡片浮起来，
+	# 又不会把 3D 棋盘重新压成黑块（v5.0.0）。
+	veil.color = Color(GufengTheme.DEEP, 0.18)
+	veil.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	veil.mouse_filter = Control.MOUSE_FILTER_STOP     # 挡住棋盘点击（菜单期间不落子、不摸头）
 	add_child(veil)
 
-	# ② 深色卡片：摆在屏幕视觉中心（锚点区间上下对称于 50%），棋盘在下方露出来。
-	# v3.12.1：继续下调到正中——上半屏留白，卡片不再贴着上方。
+	# ② 左对齐的编辑式封面：不是居中弹窗，而是一张摆在棋盘左侧的「刊首卡」。
 	var center := CenterContainer.new()
-	center.set_anchors_preset(Control.PRESET_FULL_RECT)
-	center.anchor_top = 0.24
-	center.anchor_bottom = 0.76
+	center.anchor_left = 0.0
+	center.anchor_right = 0.47
+	center.anchor_top = 0.08
+	center.anchor_bottom = 0.92
+	center.offset_left = 48.0
+	center.offset_right = 0.0
 	center.offset_top = 0.0
 	center.offset_bottom = 0.0
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(center)
 
 	var box := PanelContainer.new()
-	box.add_theme_stylebox_override("panel", GufengTheme.veil_card(0.92, 26))   # 下调后压在棋盘上：提高不透明度保证文字可读
-	box.custom_minimum_size = Vector2(560, 0)
+	box.add_theme_stylebox_override("panel", GufengTheme.veil_card(0.97, 32))
+	box.custom_minimum_size = Vector2(448, 0)
 	center.add_child(box)
 
 	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 8)
-	vb.alignment = BoxContainer.ALIGNMENT_CENTER
+	vb.add_theme_constant_override("separation", 10)
 	box.add_child(vb)
 
-	# 青蓝徽标（单字「亚」）：与标题条 / 定式卡片同一套强调色
+	# 刊头：左边单字徽标，右边 overline + 大标题；对齐左边缘，像一本杂志的封面。
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 16)
+	vb.add_child(head)
 	var mark := PanelContainer.new()
-	mark.add_theme_stylebox_override("panel", GufengTheme.seal(8))
-	mark.custom_minimum_size = Vector2(50, 50)
-	mark.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	mark.add_theme_stylebox_override("panel", GufengTheme.seal(10))
+	mark.custom_minimum_size = Vector2(58, 58)
+	mark.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	var mark_label := Label.new()
-	mark_label.text = "亚"
+	mark_label.text = assistant_mark
 	mark_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	mark_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	mark_label.add_theme_font_size_override("font_size", 26)
+	mark_label.add_theme_font_override("font", GufengTheme.display_font())
+	mark_label.add_theme_font_size_override("font_size", 30)
 	mark_label.add_theme_color_override("font_color", GufengTheme.ON_ACCENT)
 	mark.add_child(mark_label)
-	vb.add_child(mark)
+	_mark_label = mark_label
+	head.add_child(mark)
 
+	var hv := VBoxContainer.new()
+	hv.add_theme_constant_override("separation", 2)
+	hv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hv.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	head.add_child(hv)
+	var overline := Label.new()
+	overline.text = "COMPASSISTANTGO · 01 / GO"
+	GufengTheme.style_micro(overline)
+	hv.add_child(overline)
 	var title := Label.new()
-	title.text = "Azure · 围棋陪练"
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 32)
+	title.text = assistant_name
 	title.add_theme_color_override("font_color", GufengTheme.INK)
-	vb.add_child(title)
+	GufengTheme.style_display(title, 42)
+	hv.add_child(title)
+	_name_label = title
+	_title_label = Label.new()
+	_title_label.text = "围棋陪练"                  # 门卫 / set_assistant 依赖的完整标题行
+	_title_label.add_theme_color_override("font_color", GufengTheme.INK_SOFT)
+	_title_label.add_theme_font_size_override("font_size", 13)
+	hv.add_child(_title_label)
 
 	var sub := Label.new()
-	sub.text = "青蓝色 · 永恒十七岁 · 天才少女"
-	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sub.text = assistant_tagline
 	sub.add_theme_font_size_override("font_size", 12)
-	sub.add_theme_color_override("font_color", GufengTheme.INK_SOFT)
+	sub.add_theme_color_override("font_color", Color(GufengTheme.INK_SOFT, 0.92))
 	vb.add_child(sub)
+	_sub_label = sub
 
 	_rule(vb)
 
-	# 主按钮：青蓝强调块（现代主题里唯一的高饱和块）
+	var intro := Label.new()
+	intro.text = "棋盘对面，她会记得你上次停在哪里。\n本地推理与语音，不必把这一局交给云端。"
+	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	intro.add_theme_font_size_override("font_size", 12)
+	intro.add_theme_color_override("font_color", GufengTheme.INK_SOFT)
+	vb.add_child(intro)
+
+	# 三个关键词纸签：比一整段说明更容易一眼扫到，也给浅色封面一点结构。
+	var chips := HBoxContainer.new()
+	chips.add_theme_constant_override("separation", 6)
+	vb.add_child(chips)
+	for text in ["本地推理", "语音朗读", "记忆连续"]:
+		var chip := PanelContainer.new()
+		chip.add_theme_stylebox_override("panel", GufengTheme.slip(GufengTheme.PANEL_SOFT, 5))
+		chip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var chip_label := Label.new()
+		chip_label.text = text
+		chip_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		chip_label.add_theme_font_size_override("font_size", 10)
+		chip_label.add_theme_color_override("font_color", GufengTheme.INK_SOFT)
+		chip.add_child(chip_label)
+		chips.add_child(chip)
+
+	# 主按钮：整张卡里唯一的高饱和块。
 	_primary = Button.new()
 	_primary.text = "开始对局"
-	_primary.custom_minimum_size = Vector2(0, 44)
+	_primary.custom_minimum_size = Vector2(0, 48)
 	_primary.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	GufengTheme.apply_seal_button(_primary)
 	_primary.pressed.connect(func(): primary_pressed.emit())
 	vb.add_child(_primary)
 
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 10)
+	row.add_theme_constant_override("separation", 8)
 	vb.add_child(row)
 	var library_btn := Button.new()
 	library_btn.text = "棋谱库"
 	library_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	library_btn.custom_minimum_size = Vector2(0, 36)
+	library_btn.custom_minimum_size = Vector2(0, 38)
 	library_btn.tooltip_text = "查看已保存的对局，导入 / 导出 SGF 棋谱"
 	GufengTheme.apply_button(library_btn)
 	library_btn.pressed.connect(func(): library_pressed.emit())
@@ -119,7 +177,7 @@ func _build() -> void:
 	var settings_btn := Button.new()
 	settings_btn.text = "设置"
 	settings_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	settings_btn.custom_minimum_size = Vector2(0, 36)
+	settings_btn.custom_minimum_size = Vector2(0, 38)
 	settings_btn.tooltip_text = "打开启动设置面板（思考强度 / LLM / 语音），改完回到主界面"
 	GufengTheme.apply_button(settings_btn)
 	settings_btn.pressed.connect(func(): settings_pressed.emit())
@@ -128,33 +186,47 @@ func _build() -> void:
 	_quit_btn = Button.new()
 	_quit_btn.text = "退出"
 	_quit_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_quit_btn.custom_minimum_size = Vector2(0, 36)
+	_quit_btn.custom_minimum_size = Vector2(0, 38)
 	GufengTheme.apply_button(_quit_btn)
 	_quit_btn.pressed.connect(func(): quit_pressed.emit())
 	row.add_child(_quit_btn)
 
 	_hint = Label.new()
 	_hint.text = "左键落子，右键拖拽旋转视角 · 对局中按 Esc 回主界面"
-	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_hint.add_theme_font_size_override("font_size", 11)
-	_hint.add_theme_color_override("font_color", GufengTheme.INK_SOFT)
+	_hint.add_theme_color_override("font_color", Color(GufengTheme.INK_SOFT, 0.88))
 	vb.add_child(_hint)
 
-	# 底部署名（封面落款位）：不显示版本号，避免每次发版都要改这张封面
+	# 底部署名：封面落款位（版本号不进封面）。
 	var sign := Label.new()
 	sign.text = "落子无声，落笔有情"
-	sign.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sign.add_theme_font_override("font", GufengTheme.display_font())
 	sign.add_theme_font_size_override("font_size", 11)
-	sign.add_theme_color_override("font_color", Color(GufengTheme.INK_SOFT, 0.75))
+	sign.add_theme_color_override("font_color", Color(GufengTheme.INK_SOFT, 0.70))
 	vb.add_child(sign)
 
+## 在容器里插一条 1px 的墨色分隔线。
 func _rule(parent: Node) -> void:
 	var r := ColorRect.new()
 	r.color = Color(GufengTheme.INK, 0.24)
 	r.custom_minimum_size = Vector2(0, 1)
 	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(r)
+
+## 双助手：Main 在 add_child 前写属性；若已经建好，也可用本方法即时换字。
+func set_assistant(who: String, tagline: String, mark := "") -> void:
+	assistant_name = who if who.strip_edges() != "" else "Azure"
+	assistant_tagline = tagline
+	assistant_mark = mark if mark.strip_edges() != "" else assistant_name.substr(0, 1).to_upper()
+	if _name_label != null:
+		_name_label.text = assistant_name
+	if _title_label != null:
+		_title_label.text = "围棋陪练"
+	if _sub_label != null:
+		_sub_label.text = assistant_tagline
+	if _mark_label != null:
+		_mark_label.text = assistant_mark
 
 ## 首次启动 vs 对局中按 Esc：只换主按钮与提示行的措辞，其余一字不动。
 ## 对局中回来时**没有「继续」语义**：进入就是新的一局（`Main` 会清棋盘并 reset 后端）。
@@ -180,12 +252,13 @@ func primary_text() -> String:
 func set_quit_text(text: String) -> void:
 	if _quit_btn != null:
 		_quit_btn.text = text
-		_quit_btn.tooltip_text = "退出正式界面，回到桌面上的 Azure" if text == "回桌宠" else ""
+		_quit_btn.tooltip_text = "退出正式界面，回到桌面上的 %s" % assistant_name if text == "回桌宠" else ""
 
 ## 整块封面的不透明度（0..1）：淡入淡出由 `Main` 运镜时调用
 func set_alpha(a: float) -> void:
 	modulate.a = clampf(a, 0.0, 1.0)
 
+## 当前封面不透明度（0..1），供 Main 判断淡入淡出的进度。
 func alpha_value() -> float:
 	return modulate.a
 
@@ -207,11 +280,13 @@ func fade_in(dur := 0.45) -> void:
 	tw.tween_property(self, "modulate:a", 1.0, dur).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 	await tw.finished
 
+## 显示封面并把焦点交给主按钮（Enter 可直接开局）。
 func open() -> void:
 	visible = true
 	if _primary != null:
 		_primary.grab_focus()
 
+## 隐藏封面并释放主按钮焦点（看不见的按钮不能再吃 Enter）。
 func close() -> void:
 	visible = false
 	if _primary != null and _primary.has_focus():

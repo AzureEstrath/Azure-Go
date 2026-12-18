@@ -11,6 +11,9 @@
   陌生 kind 照样写入、照样参与去重。
 - 事件原文是**给模型看的素材**，永不进台词、不产生 ``speech``（由消费方保证）。
 """
+# 【跨文件】上游：— ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import re
 import time
@@ -43,6 +46,7 @@ class EventLog:
     """局内事件表：``add`` 只追加、``all()`` 取全量、``reset()`` 清空。"""
 
     def __init__(self):
+        """建空事件表与空去重集合；构造期不读盘、不发事件。"""
         self._events = []
         self._seen = set()          # (kind, 归一化 text)：去重键
 
@@ -77,4 +81,5 @@ class EventLog:
         self._seen = set()
 
     def __len__(self):
+        """当前事件条数（供日志 / 测试直接 ``len(log)``）。"""
         return len(self._events)

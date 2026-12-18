@@ -17,15 +17,19 @@
 ``astream`` / ``with_structured_output`` 复用——它**没有** ``chat()`` 的地址快拦（见 ``_url_ok``），
 直接用它发请求前必须自备同样的判断。
 """
+# 【跨文件】上游：— ｜ 下游：emotion.py、prompts.py ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import asyncio
 import math
+import re
 from types import SimpleNamespace
 
 import openai
 from pydantic import BaseModel, Field
 
-from . import prompts
+from . import emotion, prompts
 from .emotion import DELTA_MAX
 from .llm_chain import FAIL_TEXT, build_chat_model, content_of
 
@@ -66,6 +70,32 @@ def _clamp_delta(x) -> float:
     return -DELTA_MAX if x < -DELTA_MAX else (DELTA_MAX if x > DELTA_MAX else x)
 
 
+# 宽容解析：模型可能把三项写成工具调用参数（``<parameter=dv>0.10</parameter>``）。
+# 也认 ``NaN`` / ``inf``：非严格服务商真会回这种值，交给 ``_clamp_delta`` 归零。
+_DELTA_PARAM_RE = re.compile(
+    r"<parameter\s*=\s*([a-zA-Z]+)\s*>\s*([-+]?(?:\d+(?:\.\d+)?|nan|inf))", re.I)
+
+
+def _delta_of(text) -> list | None:
+    """情绪小调用的回复 → ``[dv, dc, da]``；两种形态都认不出就返回 ``None``。
+
+    ① 提示词要求的 ``[[mood:+0.10,-0.05,+0.20]]``（走 ``EmotionModel.parse_delta``）；
+    ② 模型自作主张写成 ``<parameter=dv>…`` 的工具调用残形（不再强制工具，但残形仍可能偶发）。
+    """
+    ok, delta = emotion.EmotionModel.parse_delta(str(text or ""))
+    if ok:
+        return [_clamp_delta(delta[0]), _clamp_delta(delta[1]), _clamp_delta(delta[2])]
+    got = {}
+    for name, raw in _DELTA_PARAM_RE.findall(str(text or "")):
+        try:
+            got[name.lower()] = float(raw)
+        except ValueError:
+            continue
+    if {"dv", "dc", "da"} <= set(got):
+        return [_clamp_delta(got["dv"]), _clamp_delta(got["dc"]), _clamp_delta(got["da"])]
+    return None
+
+
 def clean_content(text) -> str:
     """台词清洗（旧引用兼容）：唯一实现在 ``llm_chain.content_of``，这里只把纯文本包成消息。"""
     return content_of(SimpleNamespace(content=text))
@@ -75,6 +105,11 @@ class _ChainCfg:
     """``build_chat_model`` 需要的 cfg 形状：扩展字段已由调用方合并好，故 think 档位不再叠加。"""
 
     def __init__(self, cli, extra_body):
+        """把「已合并好的扩展字段」包装成 ``build_chat_model`` 认的 cfg 形状。
+
+        ``llm.py`` 在运行期改思考档位时会自行重算扩展字段（``_merged_extra_body``），
+        所以这里把 ``llm_think_mode`` 固定为 0、``llm_think_extra_body`` 置空——避免叠加两次。
+        """
         self.llm_base_url = cli.base_url
         self.llm_model = cli.model
         self.llm_api_key = cli.api_key
@@ -88,6 +123,17 @@ class LLMClient:
     def __init__(self, base_url="https://api.deepseek.com/v1", model="deepseek-chat", api_key="", timeout_sec=120.0,
                  think_mode=0, http_client=None, http_async_client=None, extra_body=None,
                  base_extra_body=None, think_extra_body=None):
+        """装配唯一会真正发请求的 LLM 客户端（LangChain ``ChatOpenAI`` 的薄适配器）。
+
+        **关键字段**：``base_url`` / ``model`` / ``api_key`` 来自后端配置；``think_mode`` 0/1/2
+        决定推理预算与是否并入思考扩展字段；``base_extra_body`` + ``think_extra_body`` 是
+        **两份原料**（运行期改档位要能重算，不能拿旧合并结果再叠）；``http_client`` 给同步
+        ``invoke``、``http_async_client`` 给 ``ainvoke``（langchain-openai 1.x 分开认）。
+        **硬约束**：① 所有真正发请求的台词路径必须走 ``chat()``（它先 ``_url_ok()`` 快拦；
+        直接调 ``chain`` 会在未配置 ``llm_base_url`` 时静默退回 api.openai.com，真连外网且卡几十秒）；
+        ② ``_gen_lock`` 把**所有**发请求的路径排成一队——本机 llama-server 只有单生成槽位，
+        并发会把槽位状态搅在一起（实测聊天拿到日程 JSON）。
+        """
         self.base_url = base_url
         self.model = model
         self.api_key = api_key
@@ -326,6 +372,15 @@ class LLMClient:
         return "LLM 调用失败（%s）" % type(e).__name__
 
     async def chat(self, messages, max_tokens=300, no_think=False, think_mode=None) -> str:
+        """对外唯一的发请求入口：快拦未配置地址 → 拿生成锁 → 交给 ``_chat_locked``。
+
+        **输入**：``messages`` 是 OpenAI 形状的消息列表；``max_tokens`` 是**台词预算**（推理余量
+        另加）；``no_think=True`` 表示这一次不留推理预算；``think_mode`` 为 ``None`` 时用实例档位。
+        **输出**：永远是字符串——正常台词，或以 ``CALL_FAIL_PREFIX``（「调用出错：」）开头的失败文案；
+        **本方法不抛异常**。
+        **硬约束**：① ``_gen_lock`` 必须包住整次调用（单槽位服务不许并发）；② 不许绕过
+        ``_url_ok()``——未配置时 openai 客户端会静默连 api.openai.com。
+        """
         if not self._url_ok():
             return "调用出错：未配置 LLM 地址（llm_base_url），请在 config.json 里填写"
         async with self._gen_lock:              # 单槽位服务上串行生成：资料扫描与聊天绝不并发
@@ -336,6 +391,19 @@ class LLMClient:
         return self._gen_lock
 
     async def _chat_locked(self, messages, max_tokens, no_think, think_mode) -> str:
+        """真正发一次请求（调用方已持有生成锁），并把所有「可重试的失败」处理完。
+
+        四道降级（顺序固定，改动前先读 `AGENTS.md` 的「重试矩阵」）：
+          1. **服务商拒绝参数**（400/422，`_strip_on_reject`）→ 去掉扩展字段重试一次；
+          2. **空 content + `finish_reason=length`** → 推理段把上限吃光，**保留**基础扩展字段、
+             只把上限翻倍重试（v5.0.5：不能清空扩展字段，否则丢掉 `enable_thinking:false`）；
+          3. **超时 / 连接异常** → 直接返回「调用出错：…」，由 `agent_graph._speak_chat` 做
+             跨进程退让重试（v5.0.5，双后端抢单槽位时的正解）；
+          4. 其余异常一律转成可读文案，**绝不上抛**——上抛会把整回合打挂、`busy` 卡死。
+
+        返回值永远是字符串：正常台词，或 `CALL_FAIL_PREFIX` 开头的失败文案。
+        预算计算在 `_budget()`：台词预算 + `REASON_HEADROOM`，`no_think=True` 时不留推理余量。
+        """
         budget = self._budget(max_tokens, no_think, think_mode)
         try:
             ai = await self._call(messages, budget, think_mode=think_mode, no_think=no_think)
@@ -355,13 +423,15 @@ class LLMClient:
         text = content_of(ai)
         if text == "" and self._finish_reason(ai) == "length" and not self._extra_body_unsupported:
             # 推理型模型把推理 token 也计入 max_tokens：上限被推理段吃光时 content 恒为空。
-            # 去掉**所有**扩展字段（含用户写死的上限）重试一次——这是恢复，不是重试风暴
-            # （max_retries 仍是 0）；代价是这一次请求丢掉用户的额外参数（top_k 等）。
-            # 已经因 400/422 去过一次扩展字段（_extra_body_unsupported）就不再重试：那时请求本来
-            # 就是裸的，再发一遍只会白等一个 round-trip 并拿到同样的空内容。
-            print("[LLM] 输出上限被推理段吃光（finish_reason=length），去掉上限重试一次")
+            # v5.0.5：重试**保留基础扩展字段**（里面有 `enable_thinking:false` 这类「关思考」开关），
+            # 只把输出上限翻倍。原来这里发的是空扩展字段 ⇒ 既没有上限、又丢掉了关思考开关，
+            # 本地「默认就会思考」的模型会一路想到上下文尽头，最后吐出 `9 # This : |6 ! l!` 这类乱码。
+            # 已经因 400/422 去过一次扩展字段（_extra_body_unsupported）就不再重试。
+            print("[LLM] 输出上限被推理段吃光（finish_reason=length），保留基础扩展字段、上限翻倍重试一次")
+            retry_extra = dict(self._base_extra_body or {})
+            retry_extra["max_tokens"] = max(int(budget or 0), 512) * 2
             try:
-                ai = await self._sync_chain().bind(extra_body={}).ainvoke(messages)
+                ai = await self._sync_chain().bind(extra_body=retry_extra).ainvoke(messages)
             except Exception as e:                  # noqa: BLE001
                 print("[LLM] 重试失败：%s" % e)
                 return "调用出错：" + self._reason_of(e)
@@ -371,7 +441,7 @@ class LLMClient:
             return FAIL_TEXT
         return text
 
-    # ================= 情绪增量（结构化输出） =================
+    # ================= 情绪增量（纯文本，不走工具调用） =================
 
     async def mood_delta(self, cur, region_name, desc):
         """问一次「情绪变化」，要一份结构化增量：``[dv, dc, da]``；拿不到一律 ``None``。
@@ -379,23 +449,23 @@ class LLMClient:
         调用方（``AzureAgent._mood_llm_refine``）是静默小调用：这里**绝不抛异常**，也不把失败
         包装成台词——返回 ``None`` 只表示「这次没拿到」，由调用方回落到正则解析。
 
-        结构化走 ``method="function_calling"``：langchain-openai 1.x 的默认方法改发
-        ``response_format.json_schema``，部分 OpenAI 兼容服务不认，而工具调用是各家的公共能力；
-        ``tool_choice`` 会被强制成 ``MoodDelta``，所以提示词里那句 ``[[mood:…]]`` 的格式要求
-        不会真的被执行（当前值 / 区域 / 事件描述照旧通过它喂给模型）。
+        v5.0.3：**不再用 function_calling / 强制 tool_choice**。本地 llama-server 只有一个槽位，
+        强制工具语法的约束会在下一个普通聊天请求里残留，模型于是把
+        ``<tool_call><function=MoodDelta>…`` 整段 XML 写进聊天气泡（实机截图确认）。
+        现在与聊天共用同一条纯文本链：提示词本来就要 ``[[mood:…]]``，解析失败再宽容地
+        认一次 ``<parameter=dv>`` 形态，两条都拿不到就返回 ``None``。
         """
         if not self._url_ok():                      # 未配置地址：一个请求都不许发（同 chat()）
             return None
         async with self._gen_lock:                  # 与 chat() 同一条队列：单槽位服务不许并发
             try:
-                structured = self._sync_chain().with_structured_output(MoodDelta, method="function_calling")
-                out = await structured.ainvoke([{
+                ai = await self._sync_chain().ainvoke([{
                     "role": "user",
                     "content": prompts.mood_delta_prompt(cur, region_name, desc),
                 }])
-                if out is None:                     # 服务端没按 schema 回（回成纯文本等）
-                    return None
-                return [_clamp_delta(out.dv), _clamp_delta(out.dc), _clamp_delta(out.da)]
+                # 先看原文：模型若把三项写成工具调用残形，content_of 会把整段当工具调用丢掉。
+                out = _delta_of(getattr(ai, "content", ""))
+                return out if out is not None else _delta_of(content_of(ai))
             except Exception as e:                  # noqa: BLE001
-                print("[LLM] 情绪结构化输出失败：%s" % e)
+                print("[LLM] 情绪小调用失败：%s" % e)
                 return None

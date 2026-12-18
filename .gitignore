@@ -32,6 +32,9 @@ server_run.log
 .vlm_server.lock
 gtp_logs/
 shots/
+# 共享日程网页的运行时数据（含个人课表 / 留言，不入库；部署时由 publish_site.ps1 同步）
+site/schedule.json
+site/messages.json
 
 # —— 后端运行产物（SQLite / 引擎日志，计划 03 起使用）——
 backend/data/

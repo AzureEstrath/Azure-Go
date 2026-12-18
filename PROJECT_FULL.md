@@ -1,4 +1,4 @@
-# Azure · 全量项目文档（v4.7.0）
+# Azure · 全量项目文档（v5.0.2）
 
 > 本文件是**完整项目地图**：系统架构、人格化 / 日程 / 记忆三条主通路、代码量审计结果、
 > 每个第一方文件的作用、配置与测试入口、维护约定。
@@ -15,7 +15,7 @@ Azure 是「桌宠为主程序、围棋为独立窗口」的本地优先桌面 A
 Godot 客户端（桌宠 / 围棋）
    │  HTTP + WebSocket（/api/*、/ws）
    ▼
-FastAPI 后端（backend/app，端口 8000）
+FastAPI 后端（backend/app；Azure 8000 / Bordeaux 8001 双实例）
    ├── KatagoEngine ────── HTTP ──────> KataGo 云服务（katago_service，端口 8100）
    ├── LLMClient ───────── OpenAI 兼容 ─> 本地 llama-server（端口 8080）或云端 LLM
    ├── MemoryService ───── llama.cpp ───> qwen3-Embedding.gguf（后端进程内，CPU）
@@ -39,13 +39,16 @@ FastAPI 后端（backend/app，端口 8000）
 
 | 文件 | 内容 |
 | --- | --- |
-| `backend/data/life.db` | 慢变量、情绪快照、生命事件、日程 `schedule_items`、类别耗时 `schedule_stats` |
+| `backend/data/life.db` | Azure 的慢变量、情绪快照、生命事件、日程 `schedule_items`、类别耗时 `schedule_stats` |
+| `backend/data/bordeaux/life.db` | Bordeaux 的同构数据；日程读取时会与 Azure 合并成一张共享表 |
 | `backend/data/memory.db` | `chat_history`、`episodes`、`memories`、`vectors`、`games` 归档 |
 | `backend/data/profile.db` | 棋风画像、每局记录、persona 表（关系 / 情绪余温 / 互动数） |
 | `backend/data/games.db` | 棋谱库、逐手、总结、注记 |
 | `backend/data/joseki_progress.db` | 定式族出现计数 |
+| `site` | 共享日程网页（`index.html` + 后端导出的 `schedule.json` / `messages.json`），已并入仓库 |
 
-以上均在 `.gitignore` 内，**不入库、不推送**。
+以上数据库均在 `.gitignore` 内，**不入库、不推送**。网页目录是运行产物，只由后端导出，
+网页不得反写；每次资料处理 / 排班 / 状态 / 反馈后由 `schedule_export.py` 同步。
 
 ---
 
@@ -116,7 +119,12 @@ FastAPI 后端（backend/app，端口 8000）
    - 课程保留星期 / 节次 / 教师 / 地点；同日期 + 时刻 + 标题去重；
 4. `LifeStore.upsert_schedule` 写 `life.db`；
 5. `auto_plan` 按优先级、EWMA 类别时长、James-Stein 收缩、机会约束、缓冲与锁定窗排班；
-6. 每条例程写一条 `tag='schedule'` 长期记忆（meta 带 `schedule_id / title / start_ts`）。
+6. 每条例程写一条 `tag='schedule'` 长期记忆（meta 带 `schedule_id / title / start_ts`）；
+7. **共享视图与网页（v5.0.2）**：`main._schedule_shared_items` 同时读 Azure / Bordeaux 的
+   `life.db`，按日期 + 时段 + 标题去重，保留较新一条并加 `assistant_name` / `editor`；
+   任何写日程的入口结束后调 `_sync_public_site`，由 `schedule_export.py` 写
+   `schedule.json` / `messages.json` 到 `schedule_site_dir`。前端资料面板与网页都按
+   `[Azure]` / `[Bordeaux]` 标签显示来源，留言板记录「这次谁处理了什么」。
 
 ### 3.2 聊天 → 日程 / 取消
 
@@ -387,6 +395,7 @@ FastAPI 后端（backend/app，端口 8000）
 | ~534 | `backend/app/knowledge.py` | 网页版知识查证 / 结构化解析 / 知识记忆注入（v4.6.0） |
 | ~600 | `backend/app/aesthetics.py` | 审美基线 / 玩家偏好提取 / 自己好恶的长期学习（v4.6.1） |
 | ~360 | `backend/app/exam_plan.py` | 考试复习规划：空闲段分布 / 范围切分 / Azure 属性（v4.7.0） |
+| ~270 | `backend/app/cross_assistant.py` | 另一位助手近况：只读元数据 / 指纹去重 / 隐私边界（v4.9.0） |
 | ~270 | `backend/app/association.py` | FP-Growth 频繁项集 / 日常词抽取 / 弱偏好加分（v4.7.0） |
 | ~300 | `backend/app/personal_facts.py` | 玩家私人事实守卫（纯逻辑） |
 | ~93 | `game/scripts/ui/ModeTransition.gd` | 桌宠 ⇄ 对弈纸张转场（v4.6.0） |
@@ -584,10 +593,12 @@ FastAPI 后端（backend/app，端口 8000）
 
 | 文件 | 作用 |
 | --- | --- |
-| `app/Launcher.gd` | 启动分流：桌宠 / 围棋 / 命令行覆盖 |
+| `app/Launcher.gd` | 启动分流：助手选择页 / 桌宠 / 围棋 / 命令行覆盖；选完通知后端切换助手 |
+| `app/AssistantSelect.gd` | 启动选择页：Azure / Bordeaux 双白底档案卡、A/B 快捷键、右侧人物上半身背景；<560px 切紧凑卡（未 import 的 PNG 可直读，v5.0.2） |
 | `app/PetShell.gd` | 桌宠外壳：服务拉起、窗口拖动、聊天 / 窥屏 / 情绪 / TTS 状态 |
 | `app/PetView.gd` | 桌宠视图：圆形头像、聊天气泡 / 时间 / 分段思考、资料 / 月历 / 周表（分节网格）、表上方按天分组的紧凑清单 |
-| `core/AzureConfig.gd` | 前端配置读写（保留未知后端键，`_raw` 原样写回） |
+| `core/AzureConfig.gd` | 前端配置读写（保留未知后端键，`_raw` 原样写回；按助手应用 VRM / 主题 / 音色；`effective_backend_url()` 本机 8000→Bordeaux 8001） |
+| `core/AssistantProfiles.gd` | 双助手注册表：名字 / 色块 / VRM / 主题 / 音色 / 问候语（v4.8.0） |
 | `core/Coords.gd` | 前端坐标换算 |
 | `core/GameReplay.gd` | 棋谱重放 |
 | `net/ChatQueue.gd` | busy 时聊天排队 |
@@ -596,11 +607,15 @@ FastAPI 后端（backend/app，端口 8000）
 | `services/SpeechPairing.gd` | `turn_id + seq` 语音与气泡配对；只有揭示棋子与保序才等语音 |
 | `services/TTSClient.gd` | 前端 TTS 播放（系统 / 后端音频） |
 | `ui/Ambience.gd` | 背景氛围 |
-| `ui/AzureAvatar.gd` | VRM 头像、表情 morph、burst |
-| `ui/Board3D.gd` | 3D 棋盘、落子、悬停、坐标 |
+| `ui/AzureAvatar.gd` | VRM 头像、表情 morph、burst、视线（旋转时看玩家眼睛高度）、自发光 emission（`avatar_glow`） |
+| `ui/Board3D.gd` | 3D 棋盘、落子、悬停、坐标；右键旋转时 `gaze_target()` 指向玩家相机 |
 | `ui/GameLibrary.gd` | 棋谱库面板 |
 | `ui/GameReport.gd` | 局末报告 / 复盘报告 |
-| `ui/GufengTheme.gd` | 古风主题色 / 字体 / 控件样式 |
+| `ui/GufengTheme.gd` | 六套明亮纸感主题 / 语义 token（含 `HEADER_BG·FG·MUTED`）/ WCAG 对比度 / Poppins·Lora display 字体（v5.0.0） |
+| `ui/AssistantSelect.gd` / `core/AssistantProfiles.gd` | 启动助手选择页（浅色横向档案卡 / 可滚动 / 自适应窗口 / 通用设置入口）与三位助手注册表（v5.0.9） |
+| `scripts/app/GeneralSettings.gd` | 启动选择页的通用设置浮层：主题 / 自发光 / 思考模式 / 语音 / LLM / 窥屏，只写 config.json（v5.0.9） |
+| `shaders/selection_art_fade.gdshader` | 选择页人物上半身背景的水平淡入 / 淡出 |
+| `tests/test_theme.gd` | 六套主题的 token 完整性与 WCAG 对比度门卫（v5.0.0） |
 | `ui/JosekiCard.gd` | 定式教学卡片 |
 | `ui/Main.gd` | 围棋主窗口：对局、聊天、设置、资料、日程、服务状态 |
 | `ui/MiniBoard.gd` | 小棋盘预览 / 复盘缩略 |
@@ -609,23 +624,27 @@ FastAPI 后端（backend/app，端口 8000）
 | `ui/TitleScreen.gd` | 标题页 |
 | `addons/azure_dev/plugin.gd` | 开发期 Godot 编辑器插件（一键自检 / 开发辅助） |
 
-**资源与场景**：`game/assets/azure_pet.png`（桌宠贴图）、`AzureGo2.0.png`（标题图）、
+**资源与场景**：`game/assets/azure_pet.png`（Azure 桌宠贴图）、`game/assets/bordeaux_pet.png`
+（Bordeaux 2D 头像，桌宠 / 聊天标题共用）、`game/assets/azure_roster.png` / `bordeaux_roster.png`
+（选择页人物上半身背景）、`AzureGo2.0.png`（标题图）、
 `sfx/*.wav`（落子 / 提子 / 终局音效）、`voice/filler_*.wav`（情绪预制语气音）；
 `game/scenes/Launcher.tscn` / `Main.tscn` 为启动与围棋主场景；`.import` / `.uid` 为 Godot
 自动生成的资源索引，随源文件一起保留。
 
 ### 6.5 `game/tests/`
 
-20 个门卫脚本，覆盖：配置、聊天队列、网络聊天、桌宠模式 / 外壳、
-头像路径、棋盘估算、定式卡片 / 等级、新局、复盘、报告、点目短语、
-音效、语音配对、思考台词、标题页、TTS、视图 helper。
+23 个门卫脚本，覆盖：配置、聊天队列、网络聊天、桌宠模式 / 外壳、
+头像路径 / 自发光、棋盘估算、定式卡片 / 等级、新局、复盘、报告、点目短语、
+音效、语音配对、思考台词、标题页、TTS、视图 helper、五套主题对比度、
+启动选择页、桌宠 ⇄ 对弈转场。
 
 具体清单：`test_avatar_path.gd`、`test_chat_queue.gd`、`test_config.gd`、
 `test_estimate.gd`、`test_joseki_card.gd`、`test_joseki_level.gd`、`test_net_chat.gd`、
 `test_new_game.gd`、`test_pet_mode.gd`、`test_pet_shell.gd`、`test_replay.gd`、
 `test_report.gd`、`test_review_mode.gd`、`test_score_phrase.gd`、`test_sfx.gd`、
 `test_speech_pairing.gd`、`test_thinking_lines.gd`、`test_title_screen.gd`、
-`test_tts.gd`、`test_view_helpers.gd`。
+`test_tts.gd`、`test_view_helpers.gd`、`test_theme.gd`、`test_assistant_select.gd`、
+`test_mode_transition.gd`。
 `test_pet_shell.gd` 也覆盖圆形遮罩、四档思考、气泡去重、月历 / 周表（分节网格、
 同格约定合并 / 底部窄条）与表上方清单（按天分组、单行省略、已结束行无按钮）。
 
@@ -683,7 +702,7 @@ LangChain / LangGraph、长期记忆、TTS、聊天队列、定式 / 画像 / �
 
 | 组 | 字段 |
 | --- | --- |
-| 后端 / 服务 | `backend_url`、`auto_start_services`、`katago_url`、`katago_token`、`katago_timeout_ms` |
+| 后端 / 服务 | `backend_url`（本机 8000 时 Bordeaux 自动用 8001）、`assistants.<id>.backend_url`、`auto_start_services`、`katago_url`、`katago_token`、`katago_timeout_ms` |
 | LLM | `llm_base_url`、`llm_model`、`llm_api_key`、`llm_think_mode`、`llm_timeout_sec`、`pet_chat_think_level` |
 | Embedding | `embed_mode`、`embed_local_model`、`embed_local_gpu_layers`、`embed_local_threads`、`embed_local_ctx`、`embed_batch_size`、`embed_cache_size`、`embed_backfill`、`embed_query_prefix`、`embed_base_url/model/api_key`、`memory_min_score` |
 | 记忆 / 画像 | `memory_enabled`、`memory_top_k`、`memory_max_inject_chars`、`profile_enabled`、`time_aware_enabled` |
@@ -691,7 +710,7 @@ LangChain / LangGraph、长期记忆、TTS、聊天队列、定式 / 画像 / �
 | 语音 | `tts_enabled`、`tts_mode`、`tts_local_*`、`tts_aliyun_*`、`pet_chat_tts_prebuilt` |
 | 视觉 | `vlm_enabled`、`vlm_auto_start`、`vlm_base_url`、`vlm_port` |
 | 人格化 | `persona_enabled`、`persona_relationship_enabled`、`persona_address_name`、`emotion_style` |
-| 界面 | `pet_enabled`、`pet_height`、`ui_theme`、`reply_style` |
+| 界面 | `pet_enabled`、`pet_height`、`ui_theme`、`reply_style`、`avatar_glow`、`cross_assistant_enabled` |
 
 完整读取与夹取规则见 `backend/app/config.py` 与 `game/scripts/core/AzureConfig.gd`。
 
@@ -700,11 +719,11 @@ LangChain / LangGraph、长期记忆、TTS、聊天队列、定式 / 画像 / �
 ## 8. 测试与运行
 
 ```powershell
-# 后端全量（当前 1227 tests OK）
+# 后端全量（当前 1316 tests OK）
 cd backend
 python -m unittest discover -s tests -q
 
-# 前端全量（20 个脚本）
+# 前端全量（23 个脚本）
 Get-ChildItem game\tests\test_*.gd | ForEach-Object {
   & 'D:\Godot\Godot_v4.6.3-stable_win64_console.exe' --headless --path game `
     --script ("res://tests/{0}.gd" -f $_.BaseName)
@@ -718,10 +737,12 @@ run_test_env.bat tests
 
 - `test_pet_shell.gd`：圆形遮罩、四档思考、气泡去重、迟到回复、预制音、月历 / 周表
   （同格约定合并、课程与约定同格时不遮挡）、表上方清单（按天分组 / 单行省略 / 已结束行无按钮）。
-- `test_config.gd`：配置默认值 / 夹取 / 保存 / 设置推送。
+- `test_config.gd`：配置默认值 / 夹取 / 保存 / 设置推送 / 双后端端口映射。
 - `test_net_chat.gd` / `test_chat_queue.gd`：WS 聊天、busy 排队。
 - `test_speech_pairing.gd`：`turn_id + seq` 语音配对；只有 `reveal` 与保序才等语音。
-- `test_pet_mode.gd` / `test_avatar_path.gd`：桌宠切换与头像。
+- `test_pet_mode.gd` / `test_avatar_path.gd`：桌宠切换、头像路径与自发光能量曲线。
+- `test_theme.gd`：五套主题语义 token 与 WCAG 对比度。
+- `test_assistant_select.gd`：启动选择页白卡 / 双助手头像与人物背景 / 对比度 / 可滚动 / 选择信号。
 
 ---
 

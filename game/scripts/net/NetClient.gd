@@ -1,3 +1,5 @@
+## 【跨文件】上游：Main.gd、PetShell.gd
+## 　　　　　下游：—
 class_name NetClient
 extends Node
 ## 前端网络客户端：连远程后端（前端唯一的装配路径，编排与 KataGo/LLM 都在后端进程）。
@@ -70,6 +72,16 @@ var _digest_batch := false
 ## 说话详略（v3.11.1）：0 精简 / 1 适中 / 2 详细。旧字段 `limit_len` 已并入它，
 ## 推送时仍带上 `limit_len = (reply_style == 0)`，让旧版后端也读得懂「精简」。
 var tts_local_voice := ""                 # 本地音色：入树前 POST 可能失败，连上后随设置一起补发
+## v5.0.2 朗读主开关 / 方式：必须同步给后端——后端 tts_enabled=false 时零合成、
+## 不发 speech，才能让「默认静音」和「热切换开启」真正即时生效。
+var tts_enabled := false:
+	set(v):
+		tts_enabled = v
+		_push_settings()
+var tts_mode := "openai":
+	set(v):
+		tts_mode = v
+		_push_settings()
 ## v4.2.5 桌宠聊天只用预制音：true 时后端不合成聊天整句（CosyVoice 服务照常运行）。
 ## 与其余运行期开关一样走 `_push_settings`；后端 `/api/config` 即时切换 agent 的开关。
 var pet_chat_tts_prebuilt := true:
@@ -128,6 +140,11 @@ var time_aware_enabled := false:
 		time_aware_enabled = v
 		if not _profile_batch:
 			_push_settings()
+## 另一位助手近况（v4.8.0）：空闲时后端只读对方元数据；默认开。单字段推送。
+var cross_assistant_enabled := true:
+	set(v):
+		cross_assistant_enabled = v
+		_push_settings()
 ## 人格化（自用版）：总开关 + 关系称呼（默认关）+ 高阶段称呼名。
 ## 走 `_push_settings` 统一推送，WS 重连时会和其余设置一起重新对齐（不会因为掉线丢一次改动）。
 var _persona_batch := false
@@ -170,9 +187,11 @@ var _settings_dirty := false
 func setup(_engine = null, _client = null) -> void:
 	pass
 
+## 入树：立刻发起一次 WebSocket 连接（失败由 `_process` 按退避重试）
 func _ready() -> void:
 	_connect_ws()
 
+## 每帧驱动 WebSocket：未连接时走退避倒计时，连上后轮询收包，并处理连接超时 / 断开重连
 func _process(delta: float) -> void:
 	if _ws == null:
 		if _retry_in > 0.0:
@@ -207,12 +226,14 @@ func _process(delta: float) -> void:
 			_connecting_for = 0.0
 			_schedule_retry()
 
+## 离树：关掉 WebSocket，让对端收到正常关闭
 func _exit_tree() -> void:
 	if _ws != null:
 		_ws.close()
 
 # ================= 连接 =================
 
+## 建一条新的 WebSocket 连接；创建即失败时立刻按退避排下一次重试
 func _connect_ws() -> void:
 	_ws = WebSocketPeer.new()
 	_connecting_for = 0.0
@@ -221,17 +242,20 @@ func _connect_ws() -> void:
 		_ws = null
 		_schedule_retry()
 
+## 排下一次重连：等 `_retry_wait` 秒并把等待翻倍（上限 `RECONNECT_MAX`），同时发状态栏提示
 func _schedule_retry() -> void:
 	_retry_in = _retry_wait
 	_retry_wait = minf(_retry_wait * 2.0, RECONNECT_MAX)
 	net_status.emit("未连接后端（%s），%d 秒后重试…" % [_strip_slash(base_url), int(_retry_in)], true)
 
+## 去掉 URL 首尾空白与末尾多余斜杠（拼路径前统一）
 func _strip_slash(u: String) -> String:
 	var s := u.strip_edges()
 	while s.ends_with("/"):
 		s = s.substr(0, s.length() - 1)
 	return s
 
+## 由 `base_url` 推导 `/ws` 地址：http→ws、https→wss，其余按原样拼接
 func _ws_url() -> String:
 	var b := _strip_slash(base_url)
 	if b.begins_with("https://"):
@@ -242,6 +266,7 @@ func _ws_url() -> String:
 
 # ================= 事件 =================
 
+## 解析一条 WS 文本包，按 `type` 分发到对应信号（hello / message / state / info / … / memory）
 func _handle_packet(raw: String) -> void:
 	var d = JSON.parse_string(raw)
 	if typeof(d) != TYPE_DICTIONARY:
@@ -288,9 +313,11 @@ func _handle_packet(raw: String) -> void:
 			print("[NetClient] memory op=%s tag=%s score=%s text=%s" % [
 				str(d.get("op", "")), str(d.get("tag", "")), str(d.get("score", 0.0)), str(d.get("text", ""))])
 
+## 把任意值收成字典：不是 Dictionary 的一律回 `{}`
 static func _dict(v) -> Dictionary:
 	return v if typeof(v) == TYPE_DICTIONARY else {}
 
+## 复制字典并去掉 `type` 键（转发给 Main 前统一载荷形状）
 static func _without_type(d: Dictionary) -> Dictionary:
 	var out := d.duplicate()
 	out.erase("type")
@@ -298,6 +325,7 @@ static func _without_type(d: Dictionary) -> Dictionary:
 
 # ================= 命令（REST，与 Main 的调用点一一对应） =================
 
+## 落一手（x=列、y=行）→ POST /api/move；回包被拒时用权威快照发 `move_rejected`
 func player_move(x: int, y: int) -> void:
 	# 这一手必须**看回包**：后端忙时会回 `{"ok": false, "busy": true, "state": …}`（HTTP 仍是 200），
 	# 而棋盘在她应手之前已经乐观画上了这颗子——不看回包那它就变成永远撤不掉的幽灵子
@@ -316,9 +344,11 @@ func player_move(x: int, y: int) -> void:
 				if typeof(st) == TYPE_DICTIONARY:
 					move_rejected.emit(st))
 
+## 请求一手提示：POST /api/hint，结果经 message / state 等事件回来
 func hint() -> void:
 	_post("/api/hint")
 
+## 请求局面分析：POST /api/analyze，结果经 state / info / ownership 等事件回来
 func analyze_position() -> void:
 	_post("/api/analyze")
 
@@ -339,6 +369,7 @@ func chat(text: String, mode := "game") -> bool:
 func _can_send_now() -> bool:
 	return not busy and not _chat_in_flight and _chat_queue.is_empty() and _ws_open()
 
+## WebSocket 是否已连上（ready_state 为 STATE_OPEN）
 func _ws_open() -> bool:
 	return _ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN
 
@@ -399,9 +430,11 @@ func clear_queued_chat() -> void:
 	_chat_queue.clear()
 	chat_queue_changed.emit()
 
+## 有没有排队中的聊天（主界面据此决定是否显示提示行）
 func has_queued_chat() -> bool:
 	return not _chat_queue.is_empty()
 
+## 排队中的聊天条数
 func queued_chat_count() -> int:
 	return _chat_queue.size()
 
@@ -409,9 +442,11 @@ func queued_chat_count() -> int:
 func queued_chat_hint() -> String:
 	return _chat_queue.hint_text()
 
+## 结束对局并请求总结：POST /api/summarize（带上玩家写的备注）
 func summarize(note: String) -> void:
 	_post("/api/summarize", {"note": note})
 
+## 悔棋：POST /api/undo，把棋局退回第 turn_index 手
 func undo(turn_index: int) -> void:
 	_post("/api/undo", {"turn": turn_index})
 
@@ -420,6 +455,7 @@ func undo(turn_index: int) -> void:
 func reset_game(silent := false) -> bool:
 	return _post("/api/reset", {"silent": silent})
 
+## 开关「允许虚着」：POST /api/config
 func set_allow_pass(v: bool) -> void:
 	_post("/api/config", {"allow_pass": v})
 
@@ -434,9 +470,11 @@ func set_tts_local_voice(v: String) -> void:
 func reveal_move() -> void:
 	_post("/api/reveal")
 
+## 上报一次玩家互动（`what` 区分类型）：POST /api/interaction
 func player_interaction(what: String) -> void:
 	_post("/api/interaction", {"what": what})
 
+## 请求一句走神搭话：POST /api/idle（`mode` 区分对局 / 桌宠）
 func idle_remark(mode := "game") -> void:
 	_post("/api/idle", {"mode": mode})
 
@@ -444,10 +482,17 @@ func idle_remark(mode := "game") -> void:
 func peer_remark(info: Dictionary, mode := "game") -> void:
 	_post("/api/peer", {"fg_title": str(info.get("fg_title", "")),
 		"ocr": str(info.get("ocr", "")),
-		"vlm": str(info.get("vlm", "")), "mode": mode})
+		"vlm": str(info.get("vlm", "")),
+		"fast": bool(info.get("fast", false)), "mode": mode})
 
+## 推进一次情绪衰减：POST /api/mood/tick，变化经 mood 事件回来
 func tick_mood() -> void:
 	_post("/api/mood/tick")
+
+## 后端身份 / 健康快照：`callback(ok, code, {assistant, assistant_name, ...})`。
+## 双助手切换后端时，先核对 `assistant` 再拉聊天历史，避免把上一位助手的数据画到当前窗口。
+func fetch_health(callback: Callable) -> void:
+	_fetch_json("/api/health", HTTPClient.METHOD_GET, {}, callback, 5.0)
 
 ## 当前情绪快照（桌宠「心情 · 记忆」用）：`callback(ok, code, {v,c,a,name,...})`。
 ## 同一情绪区域内的小幅数值变化不会发 mood 事件，桌宠点完 / 打开面板时主动拉一次。
@@ -465,7 +510,8 @@ func fetch_assistant_files(callback: Callable) -> void:
 
 ## 共享日程列表：`callback(ok, code, {items:[...]})`。
 func fetch_schedule(callback: Callable) -> void:
-	_fetch_json("/api/schedule?limit=30", HTTPClient.METHOD_GET, {}, callback, 20.0)
+	# v5.1.2：课程表一次可能整理出几十条；30 条会把后面的条目截掉，面板看起来像「没整理出来」。
+	_fetch_json("/api/schedule?limit=200", HTTPClient.METHOD_GET, {}, callback, 20.0)
 
 ## 开始处理资料：OCR/VLM + LLM 提取日程是长任务，超时放宽到 5 分钟。
 func scan_assistant_files(callback: Callable) -> void:
@@ -515,12 +561,15 @@ func reset_test_data(callback: Callable) -> void:
 func fetch_state(callback: Callable) -> void:
 	_fetch_json("/api/state", HTTPClient.METHOD_GET, {}, callback)
 
+## 长期记忆统计：GET /api/memory/stats，回调 `(ok, code, body)`
 func memory_stats(callback: Callable) -> void:
 	_fetch_json("/api/memory/stats", HTTPClient.METHOD_GET, {}, callback)
 
+## 长期记忆检索：POST /api/memory/query（`query` + `k` 条），回调 `(ok, code, body)`
 func memory_query(query: String, k: int, callback: Callable) -> void:
 	_fetch_json("/api/memory/query", HTTPClient.METHOD_POST, {"query": query, "k": k}, callback)
 
+## 写一条长期记忆：POST /api/memory/write（`text` + 可选 `tag`）
 func memory_write(text: String, tag := "") -> void:
 	_post("/api/memory/write", {"text": text, "tag": tag})
 
@@ -528,6 +577,7 @@ func memory_write(text: String, tag := "") -> void:
 func sync_mood(_force := false, _quiet := false) -> void:
 	pass
 
+## 设置变更入口：打脏标记，已连上后端时立刻把整份设置推一次
 func _push_settings() -> void:
 	_settings_dirty = true
 	if _ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
@@ -611,15 +661,18 @@ func set_adaptive(on: bool, base: int) -> void:
 func fetch_profile(callback: Callable) -> void:
 	fetch_bytes("/api/profile", HTTPClient.METHOD_GET, {}, callback)
 
+## 消掉脏标记并 POST 一整份 `/api/config` 载荷（首次连上 / 重连后也会调用一次对齐）
 func _flush_settings() -> void:
 	if not _settings_dirty:
 		return
 	_settings_dirty = false
 	_post("/api/config", {"reply_style": reply_style, "limit_len": reply_style == 0,
 		"think_mode": think_mode, "tts_local_voice": tts_local_voice,
+		"tts_enabled": tts_enabled, "tts_mode": tts_mode,
 		"joseki_teach": joseki_teach, "joseki_rate": joseki_rate,
 		"emotion_drift": emotion_drift, "drift_base": drift_base, "chat_digest_llm": chat_digest_llm,
 		"profile_enabled": profile_enabled, "time_aware_enabled": time_aware_enabled,
+		"cross_assistant_enabled": cross_assistant_enabled,
 		"persona_enabled": persona_enabled,
 		"persona_relationship_enabled": persona_relationship_enabled,
 		"persona_address_name": persona_address_name,
@@ -640,6 +693,7 @@ func _fetch_json(path: String, method: int, body: Dictionary, callback: Callable
 			callback.call(ok and typeof(parsed) == TYPE_DICTIONARY, code, d)
 	fetch_bytes(path, method, body, done, timeout)
 
+## 发一条 REST POST（发完不看回包，节点用完自释放）；返回请求是否成功发出
 func _post(path: String, body: Dictionary = {}) -> bool:
 	var req := HTTPRequest.new()
 	req.timeout = POST_TIMEOUT        # 超时也会触发 request_completed → 回调里 queue_free

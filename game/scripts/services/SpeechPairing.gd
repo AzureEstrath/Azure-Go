@@ -1,3 +1,5 @@
+## 【跨文件】上游：—
+## 　　　　　下游：—
 class_name SpeechPairing
 extends Node
 ## 语音配对状态机（计划 05 · Task 4 从 `Main.gd` 抽出的**可测决策层**；T22）。
@@ -64,6 +66,7 @@ var _text_only_ms := 0
 var _last_turn := ""
 var _last_seq := 0
 
+## 当前毫秒时刻：注入了 `clock` 就用它，否则取 `Time.get_ticks_msec()`
 func now_ms() -> int:
 	return int(clock.call()) if clock.is_valid() else Time.get_ticks_msec()
 
@@ -117,6 +120,7 @@ func set_group(rec: Dictionary, group: int) -> void:
 	rec["group"] = group
 	_by_group[group] = rec
 
+## 按语音分组号回查配对记录；找不到回 `{}`
 func group_of(group: int) -> Dictionary:
 	return _by_group.get(group, {})
 
@@ -325,21 +329,27 @@ func hold_active(env: Dictionary, hold_latch := false) -> bool:
 
 # —— 小访问器（免得调用方到处写字段名） ——
 
+## 是否本地作废的占位记录（只吃掉自己那条 speech，不出声也不显示）
 func is_tomb(rec: Dictionary) -> bool:
 	return bool(rec.get("tomb", false))
 
+## 这条语音是否已出结果（开播 / 判定无声 / 被取消或丢弃）
 func played(rec: Dictionary) -> bool:
 	return bool(rec.get("played", false))
 
+## 这条台词是否要等语音开播才显示（「同步说话」的判据）
 func wait_display(rec: Dictionary) -> bool:
 	return bool(rec.get("wait_display", false))
 
+## 这条台词的类别（ai / ai_move / ai_idle / ai_comment 等），空记录回空串
 func kind_of(rec: Dictionary) -> String:
 	return str(rec.get("kind", ""))
 
+## 配对表里当前的记录条数（测试 / 日志用）
 func pair_count() -> int:
 	return _pairs.size()
 
+## 还等着显示的台词条数（已 arm、未显示、非 tomb）
 func pending_count() -> int:
 	var n := 0
 	for rec in _pairs:

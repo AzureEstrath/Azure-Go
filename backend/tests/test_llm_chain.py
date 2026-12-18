@@ -13,7 +13,7 @@ import openai
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.config import AzureConfig
-from app.llm_chain import build_chat_model, content_of, merge_extra_body
+from app.llm_chain import build_chat_model, content_of, content_text_of, merge_extra_body
 
 
 class _Cfg:
@@ -129,6 +129,16 @@ class BuildModelTest(unittest.TestCase):
     def test_content_of_strips_think_tags(self):
         from langchain_core.messages import AIMessage
         self.assertEqual(content_of(AIMessage(content="<" + "think" + ">推理" + "<" + "/" + "think" + ">回答")), "回答")
+
+    def test_content_of_drops_raw_tool_call(self):
+        """v5.0.3：本地模型把 <tool_call><function=MoodDelta>… 写进 content 时，
+        整段必须消失（只回工具调用 ⇒ 空串 ⇒ 上层走兜底台词），绝不画进气泡。"""
+        raw = ("<tool_call>\n<function=MoodDelta>\n<parameter=dv>\n0.10\n</parameter>\n"
+               "<parameter=dc>\n0.05\n</parameter>\n<parameter=da>\n0.15\n</function>\n</tool_call>")
+        self.assertEqual(content_text_of(raw), "")
+        self.assertEqual(content_text_of("好呀。" + raw), "好呀。")
+        # 残缺形态（只有半个标签）也只丢标签、保留正文
+        self.assertEqual(content_text_of("<function=MoodDelta>嗯嗯"), "嗯嗯")
 
 
 if __name__ == "__main__":

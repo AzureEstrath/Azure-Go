@@ -112,13 +112,16 @@ class FlowTest(unittest.TestCase):
             return agent, bus
 
         agent, bus = asyncio.run(run())
-        # 内部棋谱已含她这一手
+        # 内部棋谱已含她这一手；v5.0.2 起提交后**立即**推 state，不再等 reveal
         self.assertEqual(len(agent.st.moves), 2)
-        self.assertTrue(agent._reveal_pending)
-        before = len(bus.of_type("state"))
-        agent.reveal_move()
         self.assertFalse(agent._reveal_pending)
-        self.assertEqual(len(bus.of_type("state")), before + 1)
+        states = bus.of_type("state")
+        self.assertTrue(states, "提交后必须有一份权威 state")
+        self.assertEqual(len(list(states[-1].get("stones", []))), 2)
+        before = len(states)
+        agent.reveal_move()                       # 旧客户端幂等调用：不得再重复推 state
+        self.assertFalse(agent._reveal_pending)
+        self.assertEqual(len(bus.of_type("state")), before)
 
     def test_illegal_move_does_not_touch_engine(self):
         async def run():
@@ -491,6 +494,13 @@ class CleanReplyTest(unittest.TestCase):
     def test_collapses_blank_lines(self):
         self.assertEqual(self.agent.clean_reply("一\n\n\n\n二"), "一\n\n二")
 
+    def test_strips_mood_and_unknown_markers_from_display(self):
+        """情绪小调用的 [[mood:...]] 绝不能露到气泡里；只有标记时返回空串。"""
+        self.assertEqual(self.agent.clean_reply("[[mood:+0.15,+0.25,+0.10]]"), "")
+        self.assertEqual(self.agent.clean_reply("[[tone:cheer]][[mood:+0.1,+0.1,+0.1]] 好呀"),
+                         "[[tone:cheer]] 好呀")
+        self.assertEqual(self.agent.clean_reply("[[unknown:x]]前面有字"), "前面有字")
+
 
 class HelperTest(unittest.TestCase):
     def test_py_list_and_pct(self):
@@ -619,8 +629,95 @@ class FailSafeTest(unittest.TestCase):
             agent, bus = self._run(llm, lambda a: a.chat("你好呀~"))
             self._assert_no_error_text_and_unlocked(tag, agent, bus)
             self._assert_says_something(tag, bus, events.AI)
-            # 兜底台词要进聊天历史，下一轮上下文才自洽
-            self.assertEqual(agent.st.chat_history[-1]["role"], "assistant", tag)
+            # v5.0.5：兜底台词**不进**聊天历史（进了一次就会喂回模型，模型照着复读，
+            # 「每句都回兜底台词」再也恢复不过来）；玩家这句照常留在历史里。
+            self.assertEqual(agent.st.chat_history[-1]["role"], "user", tag)
+            self.assertFalse(agent._llm_failed(agent.st.chat_history[-1]["content"]), tag)
+
+    def test_fallback_reply_never_enters_next_prompt(self):
+        """模型照抄兜底台词时，它不许被写进历史再喂回去（v5.0.5 自增强循环）。
+
+        实机故障形态：她的历史里堆满兜底句 ⇒ 下一轮提示词带着这些句子 ⇒ 模型继续照抄，
+        于是「每句都回兜底台词」，且越聊越恢复不过来。
+        """
+        class _ParrotLLM:
+            think_mode = 0
+            base_url = "https://api.example.com/v1"
+
+            def __init__(self):
+                self.calls = []
+                self.replies = ["唔…思路断了，等会儿再慢慢跟你说。", "第二句照常。"]
+
+            async def chat(self, messages, max_tokens=300, no_think=False, think_mode=None):
+                self.calls.append([dict(m) for m in messages])
+                return self.replies[min(len(self.calls) - 1, len(self.replies) - 1)]
+
+        async def run():
+            agent, _eng, _llm, bus = _mk()
+            llm = _ParrotLLM()
+            agent.llm = llm
+            await agent.chat("你好")
+            await agent.chat("再来一句")
+            return agent, llm, bus
+
+        _agent, llm, bus = asyncio.run(run())
+        second_prompt = "\n".join(str(m.get("content", "")) for m in llm.calls[1])
+        self.assertNotIn("思路断了", second_prompt)
+        self.assertIn("第二句照常。", [str(e.get("text", "")) for e in bus.messages(events.AI)])
+
+    def test_repeat_reply_triggers_one_retry(self):
+        """模型照抄自己上一句时，必须明确要求重答一次，并把新台词发给玩家（v5.0.5）。"""
+        class _RepeatThenNew:
+            think_mode = 0
+            base_url = "https://api.example.com/v1"
+
+            def __init__(self):
+                self.calls = []
+
+            async def chat(self, messages, max_tokens=300, no_think=False, think_mode=None):
+                self.calls.append([dict(m) for m in messages])
+                if self.calls and any("不要重复" in str(m.get("content", "")) for m in messages):
+                    return "换了一句新的。"
+                return "重复的那句。"
+
+        async def run():
+            agent, _eng, _llm, bus = _mk()
+            llm = _RepeatThenNew()
+            agent.llm = llm
+            await agent.chat("第一句")
+            await agent.chat("第二句")
+            return agent, llm, bus
+
+        _agent, llm, bus = asyncio.run(run())
+        retry_calls = [c for c in llm.calls
+                       if any("不要重复" in str(m.get("content", "")) for m in c)]
+        self.assertEqual(len(retry_calls), 1)       # 只重答一次，不循环
+        self.assertIn("换了一句新的。", [str(e.get("text", "")) for e in bus.messages(events.AI)])
+
+    def test_load_recent_chat_history_drops_fallback_and_duplicates(self):
+        """旧库里的兜底句 / 连续复读句不许回到上下文（v5.0.5 自增强循环的修复）。"""
+        class _Mem:
+            available = True
+
+            def recent_chats(self, n):
+                return [
+                    {"user_text": "在吗", "reply_text": "唔…思路断了，等会儿再慢慢跟你说。"},
+                    {"user_text": "问你个事", "reply_text": "同一句话。"},
+                    {"user_text": "再问一句", "reply_text": "同一句话。"},
+                    {"user_text": "最后一句", "reply_text": "正常回答。"},
+                ]
+
+        async def run():
+            agent, _eng, _llm, _bus = _mk()
+            agent.memory = _Mem()
+            agent.load_recent_chat_history(8)
+            return agent
+
+        agent = asyncio.run(run())
+        assistant_lines = [m["content"] for m in agent.st.chat_history if m["role"] == "assistant"]
+        self.assertEqual(assistant_lines, ["同一句话。", "正常回答。"])
+        joined = "\n".join(m["content"] for m in agent.st.chat_history)
+        self.assertNotIn("思路断了", joined)
 
     def test_chat_json_reply_is_naturalized(self):
         """模型误吐日程 JSON：聊天历史与 WS 台词都必须是可读中文，不能留 `[` / 字段名。"""
@@ -753,12 +850,31 @@ class PetChatTest(unittest.TestCase):
         cases = [(0, 0, True), (1, 0, False), (2, 1, False), (3, 2, False)]
         for level, think_mode, no_think in cases:
             llm = StubLLM()
-            self._run(llm, think_level=level)
+            _agent, _bus, _tts = self._run(llm, think_level=level)
             self.assertEqual(llm.think_modes[0], think_mode, "level=%d" % level)
             self.assertEqual(llm.calls[0][2], no_think, "level=%d no_think" % level)
-        from app.agent_graph import _chat_timeout_for_level
-        self.assertGreaterEqual(_chat_timeout_for_level(3), 90.0,
-                                "强思考的出话等待必须覆盖 LLM 的 90 秒长超时链")
+        from app.agent_graph import (_chat_demote, _chat_effective_level,
+                                     _chat_timeout_for_level)
+        # v5.1.1：高档不再等 90 秒；强档只比中档多一点，超预算后降档重答。
+        self.assertGreater(_chat_timeout_for_level(3), _chat_timeout_for_level(2))
+        self.assertLessEqual(_chat_timeout_for_level(3), 30.0)
+        self.assertEqual(_chat_effective_level(_agent, 3), 3)
+        _chat_demote(_agent, seconds=60, reason="test")
+        self.assertEqual(_chat_effective_level(_agent, 3), 1,
+                         "降档冷却期内必须走低档")
+
+    def test_llm_port_probe_fail_fast(self):
+        """v5.1.1：本机 LLM 端口不可达时聊天要立刻兜底；云端地址不参与快拦。"""
+        from app.agent_graph import _llm_port_alive
+
+        class _L:
+            base_url = "http://127.0.0.1:1/v1"
+
+        stub = type("A", (), {})()
+        stub.llm = _L()
+        self.assertFalse(_llm_port_alive(stub, timeout=0.2))
+        stub.llm.base_url = "https://api.example.com/v1"
+        self.assertTrue(_llm_port_alive(stub))
 
     def test_structured_chat_reply_retried_without_thinking(self):
         llm = _SeqLLM([
@@ -1458,15 +1574,18 @@ class StreamGuardTest(unittest.TestCase):
         for m in bus.messages():                 # 既有 message 事件的形状一个字都没动
             self.assertNotIn("turn_id", m)
 
-        # 硬规则 1 + 音画同步：流式开着也照旧——ai_move 带坐标，可见更新仍延后到 reveal_move()
+        # 硬规则 1：ai_move 仍带坐标；v5.0.2 起可见更新在提交后立即推 state，不再等 reveal。
         moves = bus.messages(events.AI_MOVE)
         self.assertEqual(len(moves), 1)
         self.assertEqual(set(moves[0]["move"].keys()), {"x", "y", "gtp", "pass"})
-        self.assertTrue(agent._reveal_pending)
-        before = len(bus.of_type("state"))
+        self.assertFalse(agent._reveal_pending)
+        states = bus.of_type("state")
+        self.assertTrue(states)
+        self.assertEqual(len(list(states[-1].get("stones", []))), 2)
+        before = len(states)
         agent.reveal_move()
         self.assertFalse(agent._reveal_pending)
-        self.assertEqual(len(bus.of_type("state")), before + 1)
+        self.assertEqual(len(bus.of_type("state")), before)
 
     def test_turn_id_changes_between_public_calls(self):
         """每次公开调用都是新的一轮：`turn_id` 不得沿用上一轮（配 speech / token 用）。"""
@@ -1481,7 +1600,9 @@ class StreamGuardTest(unittest.TestCase):
     def test_dedup_gate_applies_to_streaming_path(self):
         """S32：流式路径同样过闸门——原样复读时 `message` 被拦，完整重复句也不出现在 token 流里。"""
         agent, _eng, _llm, bus = _mk()
-        agent.llm = StreamTest.StreamLLM()       # 逐块吐「我」「在」「的~」
+        stub = StreamTest.StreamLLM()
+        stub.text = "我在的~"                      # 重答也还是这一句（v5.0.5 会先要求重答一次）
+        agent.llm = stub                          # 逐块吐「我」「在」「的~」
         agent.stream_tokens = True
         agent._note_line("我在的~")               # 最近 8 条窗口里已经有这句原话
         asyncio.run(agent.chat("在吗"))
@@ -2569,6 +2690,8 @@ class ProfileTimePromptWiringTest(unittest.TestCase):
         out = []
         for msgs, _mt, _nt in llm.calls:
             joined = "\n".join(str(m.get("content", "")) for m in msgs)
+            if "（系统提示：你刚才已经说过这句话了" in joined:
+                continue                            # v5.0.5 的复读重答：同一装配点的第二次请求，不另算
             if "【当前棋面" in joined or "【最近的对话】" in joined:
                 out.append(joined)
         return out

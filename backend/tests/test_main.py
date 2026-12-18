@@ -36,8 +36,9 @@ class RestTest(unittest.TestCase):
             self.assertEqual(r.status_code, 200)
             self.assertTrue(r.json()["ok"])
             self.assertEqual(set(r.json()),
-                             {"ok", "katago_dead", "katago_error", "katago_url", "llm_url",
-                              "memory_rows", "knowledge_available"})
+                             {"ok", "assistant", "assistant_name",
+                              "katago_dead", "katago_error", "katago_url", "llm_url",
+                              "memory_rows", "knowledge_available", "llm_ok"})
 
             lanes = client.get("/api/lanes").json()
             self.assertTrue(lanes["ok"])
@@ -462,6 +463,7 @@ class MemoryApiEnabledTest(unittest.TestCase):
                 self.assertTrue(r.json()["ok"])
                 h = client.get("/api/chat/history?limit=10").json()
                 self.assertTrue(h["ok"])
+                self.assertEqual(h["assistant"], "azure")
                 self.assertEqual(len(h["items"]), 1)
                 self.assertEqual(h["items"][0]["mode"], "pet")
                 self.assertEqual(h["items"][0]["user_text"], "我今天有点累")

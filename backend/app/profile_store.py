@@ -25,6 +25,9 @@
 但父目录存在时 ``sqlite3.connect`` 会顺手建出一个**空库文件**（行为无害：空库本来就
 等于「无画像」），库文件在但还没表时顺手补一次建表。
 """
+# 【跨文件】上游：— ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import contextlib
 import json

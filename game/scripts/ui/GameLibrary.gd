@@ -1,3 +1,5 @@
+## 【跨文件】上游：—
+## 　　　　　下游：—
 class_name GameLibrary
 extends Control
 ## 棋谱库（v3.11.5）：全屏模态纸签——左侧列表，右侧盘面 / 形势 / 总结 / 翻手。
@@ -19,6 +21,8 @@ const PANEL_MIN := Vector2(1080, 700)
 const LIST_W := 420.0
 const BOARD_SIDE := 316.0
 
+## 双助手（v4.8.0）：Main 在 add_child 前写入，只用于文案。
+var assistant_name := "Azure"
 var _games: Array = []
 var _record: Dictionary = {}
 var _selected_id := 0
@@ -40,6 +44,7 @@ var _btn_delete: Button = null
 var _btn_full: Button = null
 var _confirm: ColorRect = null
 
+## 入场：节点名置为 ModalVeil（让 Main 不抢 Esc）、铺满父级、吞鼠标，然后建界面并直接打开
 func _ready() -> void:
 	name = "ModalVeil"                          # Main 的 `_modal_open()` 据此不抢 Esc
 	focus_mode = Control.FOCUS_ALL
@@ -48,6 +53,8 @@ func _ready() -> void:
 	_build()
 	open()
 
+## 建整套模态界面：遮罩、居中纸卡、标题行、左列表（导入 / 刷新）、
+## 右详情（盘面 / 翻手 / 总结 / 动作），并初始化按钮可用态与空详情
 func _build() -> void:
 	var veil := ColorRect.new()
 	veil.color = Color(0.09, 0.08, 0.06, 0.52)
@@ -185,7 +192,7 @@ func _build() -> void:
 	GufengTheme.apply_seal_button(_btn_full, false)
 	_btn_full.custom_minimum_size = Vector2(0, 34)
 	_btn_full.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_btn_full.tooltip_text = "让 Azure 用强思考从头到尾分段点评这一局；棋盘只读回放，可以随时暂停"
+	_btn_full.tooltip_text = "让 %s 用强思考从头到尾分段点评这一局；棋盘只读回放，可以随时暂停" % assistant_name
 	_btn_full.pressed.connect(func(): _start_full_review())
 	actions.add_child(_btn_full)
 	_btn_export = Button.new()
@@ -215,6 +222,7 @@ func _build() -> void:
 	if _btn_full != null:
 		_btn_full.disabled = true
 
+## 造一个统一风格的 Label（字号 / 颜色 / 忽略鼠标）；`wrap` 为真时自动折行
 func _label(text: String, fs: int, color: Color, wrap := false) -> Label:
 	var l := Label.new()
 	l.text = text
@@ -227,10 +235,12 @@ func _label(text: String, fs: int, color: Color, wrap := false) -> Label:
 
 # ================= 对外（Main 喂数据） =================
 
+## 打开面板：显示并抢焦点（Esc / 方向键才会落到这里）
 func open() -> void:
 	visible = true
 	grab_focus()
 
+## 关闭面板：隐藏、发 `closed` 并释放自身节点
 func close() -> void:
 	visible = false
 	closed.emit()
@@ -244,6 +254,7 @@ func _start_full_review() -> void:
 	close()
 	game_review_requested.emit(rec)
 
+## 状态行文案：`bad` 为真用朱砂色提示失败，否则用次级墨色；右对齐、超长裁切
 func set_status(text: String, bad := false) -> void:
 	if _status == null:
 		return
@@ -252,6 +263,7 @@ func set_status(text: String, bad := false) -> void:
 	_status.add_theme_color_override("font_color",
 		GufengTheme.CINNABAR if bad else GufengTheme.INK_SOFT)
 
+## 当前选中棋谱的 id（0 = 没选）
 func selected_id() -> int:
 	return _selected_id
 
@@ -259,6 +271,8 @@ func selected_id() -> int:
 func has_selection() -> bool:
 	return _selected_id > 0 and not _record.is_empty()
 
+## 喂列表数据：重建左栏按钮（组内单选）并按 id 恢复选中态；列表空时给一行空提示，
+## 原选中项已不在新列表里就退回未选中
 func set_games(games: Array) -> void:
 	_games = games.duplicate(true)
 	if _list_box == null:
@@ -304,6 +318,7 @@ func set_games(games: Array) -> void:
 		if _btn_full != null:
 			_btn_full.disabled = true
 
+## 喂某局详情：记下记录与手数，回看位置先跳到最后一手，清掉「她的回忆」并刷新右侧详情
 func set_selected(rec: Dictionary) -> void:
 	_record = rec
 	_selected_id = int(rec.get("id", 0))
@@ -323,9 +338,11 @@ func set_remark(text: String) -> void:
 	_remark.text = s
 	_remark.visible = s != ""
 
+## 左栏某行被点：把 game_id 转成 `game_selected` 请求，数据仍由 Main 取回
 func _on_row_pressed(game_id: int) -> void:
 	game_selected.emit(game_id)
 
+## 列表行文案：日期（截到天）+ 手数 + 形势尾巴（黑胜率 / 示例棋谱 / 未记形势）
 func _row_text(d: Dictionary) -> String:
 	var date := str(d.get("date", "")).strip_edges()
 	if date == "":
@@ -343,6 +360,8 @@ func _row_text(d: Dictionary) -> String:
 
 # ================= 详情 / 翻手 =================
 
+## 刷新右侧详情：标题、日期 / 手数 / 胜率 / 目差 / 结果一行、总结，
+## 并按有无选中决定导出 / 删除 / 全盘复盘三个按钮的可用态
 func _update_detail() -> void:
 	var meta: Dictionary = _record.get("meta", {}) if typeof(_record.get("meta", {})) == TYPE_DICTIONARY else {}
 	var title := str(meta.get("title", "")).strip_edges()
@@ -372,6 +391,7 @@ func _update_detail() -> void:
 		_btn_full.disabled = _selected_id == 0
 	_update_step()
 
+## 刷新回看位置：夹取步数、更新「第 N / M 手」、按当前步重放盘面，并更新上一手 / 下一手按钮
 func _update_step() -> void:
 	_step = clampi(_step, 0, _move_count)
 	if _step_label != null:
@@ -383,12 +403,14 @@ func _update_step() -> void:
 	if _btn_next != null:
 		_btn_next.disabled = _selected_id == 0 or _step >= _move_count
 
+## 相对翻手：没选中直接返回，否则步数夹在 0..总手数内再刷新
 func _step_by(delta: int) -> void:
 	if _selected_id == 0:
 		return
 	_step = clampi(_step + delta, 0, _move_count)
 	_update_step()
 
+## 清空右侧详情：记录 / 手数 / 步数归零，恢复占位文案与空盘面，翻手按钮置灰
 func _clear_detail() -> void:
 	_record = {}
 	_move_count = 0
@@ -413,6 +435,8 @@ func _clear_detail() -> void:
 
 # ================= 删除确认 / 键盘 =================
 
+## 弹删除确认：铺遮罩 + 居中纸卡（取消 / 删除），确认后才发 `delete_requested`；
+## 已有确认框或没选中时直接返回
 func _ask_delete() -> void:
 	if _selected_id <= 0 or _confirm != null:
 		return
@@ -456,11 +480,13 @@ func _ask_delete() -> void:
 	row.add_child(ok)
 	_confirm = back
 
+## 收掉删除确认层并清引用
 func _close_confirm() -> void:
 	if _confirm != null:
 		_confirm.queue_free()
 		_confirm = null
 
+## 键盘：Esc 先关确认框再关面板，← / → 逐手翻看（确认框打开或未选中时不吃方向键）
 func _unhandled_input(event: InputEvent) -> void:
 	if not visible or not (event is InputEventKey):
 		return

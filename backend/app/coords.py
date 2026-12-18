@@ -2,6 +2,9 @@
 
 逐方法移植自 AzureGoGodot/scripts/core/Coords.gd。
 """
+# 【跨文件】上游：adaptive.py、agent.py、agent_graph.py、board.py 等 12 个 ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 SIZE = 19
 
@@ -32,7 +35,14 @@ def _to_int(s):
 
 
 def gtp_to_xy(pos):
-    """GTP 坐标 -> 内部 (x, y)；pass 或非法返回 (-1, -1)。"""
+    """GTP 坐标 -> 内部 ``(x, y)``；``pass`` / 空串 / 非法一律 ``(-1, -1)``。
+
+    **输入**：``"Q16"`` 这类字符串（大小写都可，GTP 列字母跳过 ``I``）；``"pass"`` 也接受。
+    **输出**：``x`` = 列（0..18 自左向右）、``y`` = 行（0..18 **自上向下**，与 GTP 行号相反）。
+    **跨文件**：``agent._pick_ai_move``（引擎候选 → 内部坐标）、``tools.board_query``、
+    ``state.last_played_xy``、``sgf.py`` 的导入导出都经过这里。
+    **硬约束**：非法输入**返回哨兵而不是抛异常**——调用方一律先判 ``x < 0`` 再落子。
+    """
     p = pos.strip()
     if p == "" or p.lower() == "pass":
         return (-1, -1)
@@ -46,6 +56,12 @@ def gtp_to_xy(pos):
 
 
 def xy_to_gtp(x, y):
+    """内部 ``(x, y)`` -> GTP 坐标（例如 ``(15, 3)`` → ``"Q16"``）；``gtp_to_xy`` 的逆运算。
+
+    **跨文件**：``agent._pick_ai_move`` 的兜底选点要转回 GTP 才能写进 ``st.moves``；
+    ``sgf.py`` 导出与 ``events`` 的坐标字段也用它。
+    **硬约束**：不做边界校验（负数会得到越界字母）；调用方必须先过 ``coords.valid``。
+    """
     return letter(x) + str(SIZE - y)
 
 

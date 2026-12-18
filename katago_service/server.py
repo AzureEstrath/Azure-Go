@@ -12,6 +12,9 @@
 入口：``python -m katago_service.server --port 8100 ...``（必须在**仓库根目录**执行，
 ``katago_service`` 是包，父目录得在 sys.path 上；``run_server.bat`` 已处理）。
 """
+# 【跨文件】上游：— ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import argparse
 import asyncio

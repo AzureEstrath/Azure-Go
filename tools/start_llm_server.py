@@ -6,6 +6,8 @@
 判断，避免重复拉起（与 TTS/VLM 服务的 .tts_server.lock 同一套思路）。
 
 自愈逻辑（修「服务起不来 → 游戏一直提示无法连接」）：
+  0) 每次启动先做小样本生成自检：/health 200 但生成空内容（长时间运行后只输出 EOS）
+     视为卡死，自动重启 llama-server；
   1) 锁里的进程还活着但没就绪：先等它加载完；一直既不响应也不退出（疑似卡死）才结束它重来；
   2) 拉起后盯到就绪为止：进程中途崩溃（偶发 ROCm 启动报错）就自动重试，至多 MAX_ATTEMPTS 次；
   3) 游戏已退出（父进程没了）就不再重试，避免退出后凭空又拉起一个常驻服务。
@@ -13,8 +15,12 @@
 用法：
     python start_llm_server.py [--exe ...] [--model ...] [--port 8080] [--threads 16]
 """
+# 【跨文件】上游：— ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 import argparse
 import ctypes
+import json
 import os
 import signal
 import subprocess
@@ -23,7 +29,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent          # 本脚本所在目录（开发机 = D:\KataGo\tools；分享包 = 根目录）
+HERE = Path(__file__).resolve().parent          # 本脚本所在目录（开发机 = D:\CompassistantGo\tools；分享包 = 根目录）
 _CAND_ROOTS = [HERE, HERE.parent, HERE.parent.parent]        # 逐级上溯：分享包=tools 同级即根；开发机=tools/ 或 AzureGo-legacy/tools/ 之上
 ROOT = next((c for c in _CAND_ROOTS if (c / "models").is_dir()), HERE.parent)   # 工作区/分享包根目录：llamacpp-rocm、models 与锁文件都在这里
 LOCK = ROOT / ".llm_server.lock"
@@ -31,8 +37,10 @@ LOGF = ROOT / ".llm_server.log"
 LAUNCHING = ROOT / ".llm_server.launching"      # 「有启动器正在重试」的标记：防止并发拉起多份服务
 
 EXE_CANDIDATES = [
-    Path(r"E:\AI.2\llama ROCm\llama-server.exe"),
+    # v5.1.1：优先用仓库内的 ROCm 构建——VLM 用它连续跑了 10 小时没崩；
+    # E 盘那份在 35B MoE + q8 KV cache 下频繁触发 `unspecified launch failure`。
     ROOT / "llamacpp-rocm" / "llama-server.exe",
+    Path(r"E:\AI.2\llama ROCm\llama-server.exe"),
     Path(r"E:\AI.2\llama\llama-server.exe"),
 ]
 MODEL_CANDIDATES = [
@@ -70,6 +78,31 @@ def _health_ok(port: int, timeout: float = 2.0) -> bool:
         return False
 
 
+def _generation_ok(port: int, timeout: float = 30.0) -> bool:
+    """小样本生成自检：健康检查只证明端口活着，不能证明模型还能说话。
+
+    llama-server 长时间运行后实测会出现「/health 200、任何提示词都只输出 EOS」：
+    请求 0.1 秒返回空 content。这里用 /completion 的原始 prompt（不走聊天模板），
+    连续两次空内容才判失败；HTTP 错误 / 超时按「未知」处理，交给原健康检查，
+    避免把正在加载或繁忙的服务误杀。
+    """
+    payload = {"prompt": "你好", "n_predict": 8, "temperature": 0.0}
+    for _ in range(2):
+        try:
+            req = urllib.request.Request(
+                "http://127.0.0.1:%d/completion" % port,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                obj = json.loads(r.read().decode("utf-8"))
+        except Exception:                            # noqa: BLE001 —— 加载中 / 繁忙：不在这里判死
+            return True
+        if str(obj.get("content", "")).strip():
+            return True
+        time.sleep(1)
+    return False
+
+
 def _image_of(pid: int) -> str:
     """pid 对应进程的镜像路径（拿不到返回空串）——避免误杀复用了同一 pid 的无关进程"""
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -84,6 +117,25 @@ def _image_of(pid: int) -> str:
         return ""
     finally:
         ctypes.windll.kernel32.CloseHandle(h)
+
+
+def _pid_on_port(port: int) -> int:
+    """监听指定 TCP 端口的 pid（Windows netstat）；拿不到返回 0。"""
+    try:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        out = subprocess.check_output(["netstat", "-ano", "-p", "tcp"],
+                                      text=True, errors="ignore", creationflags=flags)
+    except Exception:                                # noqa: BLE001
+        return 0
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 5 and parts[1].endswith(":%d" % port) \
+                and parts[3].upper() == "LISTENING":
+            try:
+                return int(parts[4])
+            except ValueError:
+                return 0
+    return 0
 
 
 def _kill(pid: int) -> None:
@@ -108,6 +160,19 @@ def _clear_lock() -> None:
         LOCK.unlink(missing_ok=True)
     except Exception:                            # noqa: BLE001
         pass
+
+
+def _restart_stuck(port: int, why: str) -> bool:
+    """生成自检失败时只重启真正监听该端口的 llama-server，其他程序不碰。"""
+    pid = _pid_on_port(port)
+    if pid <= 0 or "llama-server" not in _image_of(pid).lower():
+        print("[llm] %s；端口 %d 的监听者不是 llama-server，跳过重启" % (why, port))
+        return False
+    print("[llm] %s；重启 llama-server（pid=%d）…" % (why, pid))
+    _kill(pid)
+    time.sleep(2)
+    _clear_lock()
+    return True
 
 
 def _launching_other() -> bool:
@@ -150,10 +215,13 @@ def _first(paths):
     return next((p for p in paths if Path(p).exists()), None)
 
 
-def _spawn(exe: Path, model: Path, port: int, threads: int):
-    # 用户 bat 已验证的稳定参数：全量 offload + 关 mmap（ROCm 上更省内存）+ q8_0 KV 缓存
+def _spawn(exe: Path, model: Path, port: int, threads: int, ctx: int = 8192, parallel: int = 1):
+    # 用户 bat 已验证的稳定参数：全量 offload + 关 mmap（ROCm 上更省内存）+ q8_0 KV 缓存。
+    # v5.0.5：槽位保持 1。试过 `-np 2`（双后端各占一个槽位）：ROCm 上 MoE 模型两路并发生成时
+    # 单条延迟从 4 秒级掉到 45 秒以上（实测 12 条全部超时），比「后来者取消前一个」更糟。
+    # 双后端抢槽位的正确做法是在**请求侧**退让（聊天拿不到台词时重试一次），不是加槽位。
     args = [str(exe), "-m", str(model),
-            "-ngl", "99", "--no-mmap", "-c", "8192", "-np", "1", "-fa", "on",
+            "-ngl", "99", "--no-mmap", "-c", str(ctx), "-np", str(parallel), "-fa", "on",
             "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
             "--host", "127.0.0.1", "--port", str(port),
             "--threads", str(threads)]
@@ -177,30 +245,44 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--threads", type=int, default=16)
     ap.add_argument("--game-pid", type=int, default=0)   # 游戏进程 pid：它没了就停止续拉
+    ap.add_argument("--ctx", type=int, default=8192)     # 总上下文（单槽位；见 _spawn 注释）
+    ap.add_argument("--parallel", type=int, default=1)    # 生成槽位数（双槽位实测更慢，见 _spawn）
     a = ap.parse_args()
 
     # 1) 锁里的服务还活着？
     pid = _read_lock()
     if pid and _alive(pid):
         if _health_ok(a.port):
-            print("[llm] 服务已在运行（pid=%d），跳过" % pid)
-            return 0
-        print("[llm] 服务进程 %d 存活但尚未就绪，等它加载…" % pid)
-        if _wait_ready(pid, a.port, WAIT_READY):
-            print("[llm] 服务已就绪（pid=%d），跳过" % pid)
-            return 0
-        if _alive(pid) and "llama-server" in _image_of(pid).lower():
-            print("[llm] 服务 %d 卡死无响应，结束它后重新拉起" % pid)
-            _kill(pid)
-            time.sleep(2)
-        _clear_lock()
+            if _generation_ok(a.port):
+                print("[llm] 服务已在运行（pid=%d），生成自检通过，跳过" % pid)
+                return 0
+            if not _restart_stuck(a.port, "服务 %d 健康检查通过但生成自检失败（只返回空内容）" % pid):
+                return 0
+        else:
+            print("[llm] 服务进程 %d 存活但尚未就绪，等它加载…" % pid)
+            if _wait_ready(pid, a.port, WAIT_READY):
+                if _generation_ok(a.port):
+                    print("[llm] 服务已就绪（pid=%d），生成自检通过，跳过" % pid)
+                    return 0
+                if not _restart_stuck(a.port, "服务 %d 就绪但生成自检失败" % pid):
+                    return 0
+            elif _alive(pid) and "llama-server" in _image_of(pid).lower():
+                print("[llm] 服务 %d 卡死无响应，结束它后重新拉起" % pid)
+                _kill(pid)
+                time.sleep(2)
+                _clear_lock()
+            else:
+                _clear_lock()
     elif pid:
         _clear_lock()                                # 锁里的进程早没了：清掉旧锁
 
-    # 2) 端口上已有别的服务在响应（不是本锁拉起的）：直接用它，不重复拉起
+    # 2) 端口上已有别的服务在响应（不是本锁拉起的）：先做生成自检，空输出同样重启
     if _health_ok(a.port):
-        print("[llm] 端口 %d 已有 LLM 服务响应，跳过拉起" % a.port)
-        return 0
+        if _generation_ok(a.port):
+            print("[llm] 端口 %d 已有 LLM 服务响应，生成自检通过，跳过拉起" % a.port)
+            return 0
+        if not _restart_stuck(a.port, "端口 %d 已有服务但生成自检失败" % a.port):
+            return 0
 
     exe = a.exe or _first(EXE_CANDIDATES)
     model = a.model or _first(MODEL_CANDIDATES)
@@ -223,10 +305,13 @@ def main() -> int:
             if attempt > 1 and not _game_alive(a.game_pid):
                 print("[llm] 游戏已退出，停止重试")
                 return 0
-            if _health_ok(a.port):                   # 别人已起好：直接用
-                print("[llm] 端口 %d 已有 LLM 服务响应，跳过拉起" % a.port)
-                return 0
-            p = _spawn(exe, model, a.port, a.threads)
+            if _health_ok(a.port):                   # 别人已起好：生成自检通过才直接用
+                if _generation_ok(a.port):
+                    print("[llm] 端口 %d 已有 LLM 服务响应，生成自检通过，跳过拉起" % a.port)
+                    return 0
+                if not _restart_stuck(a.port, "端口 %d 已有服务但生成自检失败" % a.port):
+                    return 0
+            p = _spawn(exe, model, a.port, a.threads, a.ctx, a.parallel)
             LOCK.write_text(str(p.pid), encoding="utf-8")
             print("[llm] 已拉起 llama-server（pid=%d，端口 %d），等模型加载就绪…" % (p.pid, a.port))
             if _wait_ready(p.pid, a.port, WAIT_READY):
@@ -234,9 +319,12 @@ def main() -> int:
                     # 游戏在加载期间退出：模型已经加载完了就留着常驻（LLM 不再随游戏退出而结束，
                     # 下次开局直接秒用；杀掉它等于把这次加载白费，下次又得冷加载十几秒到半分钟）
                     print("[llm] 服务已就绪但游戏已退出：保留常驻（下次开局可直接使用）")
-                print("[llm] 服务就绪：http://127.0.0.1:%d（pid=%d）" % (a.port, p.pid))
-                return 0
-            why = "进程已退出（崩溃详情见日志 %s）" % LOGF if not _alive(p.pid) else "超时未就绪"
+                if _generation_ok(a.port):
+                    print("[llm] 服务就绪：http://127.0.0.1:%d（pid=%d）" % (a.port, p.pid))
+                    return 0
+                why = "服务就绪但生成自检失败（只返回空内容）"
+            else:
+                why = "进程已退出（崩溃详情见日志 %s）" % LOGF if not _alive(p.pid) else "超时未就绪"
             print("[llm] 第 %d/%d 次拉起失败：%s" % (attempt, MAX_ATTEMPTS, why))
             if _alive(p.pid):
                 _kill(p.pid)

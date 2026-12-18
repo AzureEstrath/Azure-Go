@@ -50,6 +50,9 @@ Task 8）绘制。新字段**全部有安全缺省**（缺字段 / 脏值不抛�
 ``memory`` 只描述一次长期记忆动作（``op`` = write/recall），同样是**元数据、不是台词**：
 前端不产生任何界面信号，只做轻量日志；记忆内容绝不进台词。
 """
+# 【跨文件】上游：agent.py、agent_graph.py、full_review.py、main.py ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 # —— message.kind ——
 AI = "ai"                    # 一般台词（提示/分析/总结/虚着说明等）
@@ -71,6 +74,14 @@ SYSTEM = "system"
 
 
 def message(kind, text, move=None):
+    """一条台词类消息（**唯一会进气泡的事件**）；``kind`` 决定前端怎么处理。
+
+    ``kind`` 取值见本文件顶部的常量（``AI`` / ``AI_NOTICE`` / ``AI_COMMENT`` / ``AI_MOVE`` /
+    ``AI_IDLE`` / ``AI_REVIEW`` / ``AI_REMIND`` / ``AI_SCHEDULE``）。只有 ``AI_MOVE`` 带 ``move``
+    （``{x, y, gtp}``），前端据它在**语音开始播放**时揭示棋子。
+    **硬约束**：``text`` 必须是已经过 ``speech_text`` / ``clean_reply`` 清洗的成品台词——
+    这里不做任何清洗（去重闸门与气泡都认这一份原样文本）。
+    """
     e = {"type": "message", "kind": kind, "text": text}
     if move is not None:
         e["move"] = move
@@ -78,12 +89,18 @@ def message(kind, text, move=None):
 
 
 def state(payload):
+    """棋盘权威快照事件：``payload`` 由 ``state.GameState.payload()`` 生成，原样并入。
+
+    前端只会因这个事件 ``board.set_stones`` 重同步，所以**任何改动棋盘的动作都必须发它**
+    （包括「拒绝落子」这种要把乐观落子撤回的分支）。
+    """
     e = {"type": "state"}
     e.update(payload)
     return e
 
 
 def info(winrate, score):
+    """右栏那两个数字（胜率 / 黑方目差）；任何一次分析成功都会刷，不产生台词。"""
     return {"type": "info", "winrate": winrate, "score": score}
 
 
@@ -109,12 +126,14 @@ def estimate(payload):
     p = payload if isinstance(payload, dict) else {}
 
     def _int(v, default=0):
+        """脏值安全的 ``int``：非数字退回 ``default``（点目载荷来自引擎，字段可能缺失）。"""
         try:
             return int(v)
         except (TypeError, ValueError):
             return default
 
     def _num(v):
+        """脏值安全的 ``float``：非数字 / ``NaN`` / ``±inf`` 一律 ``None``（前端据此「不显示」）。"""
         try:
             n = float(v)
         except (TypeError, ValueError):
@@ -180,10 +199,19 @@ def difficulty(level, base, reason=""):
 
 
 def busy(is_busy):
+    """棋盘锁状态：前端据此决定是否接受落子（``busy_seq`` 的配对语义在前端）。
+
+    **硬约束**：与 ``state`` 一样是「必须发」的事件——任何加锁 / 解锁都要成对推出去，
+    漏一条就会让棋盘永久锁死或提前解锁。
+    """
     return {"type": "busy", "busy": is_busy}
 
 
 def mood(payload):
+    """当前情绪快照（三维值 + 区域名 + 音高偏移等）；``payload`` 原样并入。
+
+    前端只拿它画表情 / 调音高，**不产生台词**；``review`` 模式下后端根本不发这个事件。
+    """
     e = {"type": "mood"}
     e.update(payload)
     return e
@@ -241,6 +269,11 @@ def _joseki_mistake(m):
         return None
 
     def _num(v, cast, default):
+        """按 ``cast`` 转换并吞掉 ``TypeError`` / ``ValueError`` —— 脏值退回 ``default``。
+
+        走错那一手的四个数值（``move_no`` / ``x`` / ``y`` / ``drop``）各自包一层：
+        任何一个字段脏了都不该让整张卡片消失。
+        """
         try:
             return cast(v)
         except (TypeError, ValueError):
@@ -332,10 +365,19 @@ class EventBus:
     """
 
     def __init__(self, maxsize=256):
+        """``maxsize`` 是**每个订阅队列**的容量；满了由 ``publish`` 丢最旧的一条。
+
+        选 256 是因为一回合最多几十条事件（含 token 流），正常消费不可能积压到 256；
+        真积压了说明 WS 卡住，这时保新弃旧比阻塞 agent 更安全。
+        """
         self._queues = []
         self._maxsize = maxsize
 
     def publish(self, event):
+        """广播给所有订阅者：队列满时先丢最旧一条再放新的；**任何异常都吞掉**。
+
+        调用方在 agent 的回合链路里（落子热路径），事件总线出问题绝不许把回合打挂。
+        """
         for q in list(self._queues):
             if q.full():
                 try:
@@ -348,12 +390,14 @@ class EventBus:
                 pass
 
     def subscribe(self):
+        """新建一个订阅队列并登记；返回给 WS 端点消费（``unsubscribe`` 必须成对调用）。"""
         import asyncio
         q = asyncio.Queue(maxsize=self._maxsize)
         self._queues.append(q)
         return q
 
     def unsubscribe(self, q):
+        """注销队列（WS 断开时调用）；重复注销 / 未登记都不报错。"""
         if q in self._queues:
             self._queues.remove(q)
 
@@ -362,18 +406,23 @@ class RecordingBus:
     """测试用：把事件记进列表，可在断言后清空。"""
 
     def __init__(self):
+        """空记录；``publish`` 只是 append，不做任何序列化或队列处理。"""
         self.events = []
 
     def publish(self, event):
+        """记录一条事件（测试里随后用 ``of_type`` / ``messages`` 断言）。"""
         self.events.append(event)
 
     def clear(self):
+        """清空记录（一个测试用例里断言多段时用）。"""
         self.events = []
 
     def of_type(self, t):
+        """按 ``type`` 过滤（``message`` / ``state`` / ``speech`` …）。"""
         return [e for e in self.events if e.get("type") == t]
 
     def messages(self, kind=None):
+        """取 ``message`` 事件；``kind`` 非空时再按 ``kind`` 过滤（``ai_move`` 等）。"""
         out = self.of_type("message")
         if kind is not None:
             out = [e for e in out if e.get("kind") == kind]

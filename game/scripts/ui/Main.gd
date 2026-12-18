@@ -1,3 +1,5 @@
+## 【跨文件】上游：—
+## 　　　　　下游：ChoiceDialog.gd、ModeTransition.gd、NetClient.gd、PetMode.gd
 extends Node3D
 ## 主场景：3D 棋盘 + 右侧聊天面板，接线全部服务
 ## 调试：`-- --shot=输出.png` 可在渲染数帧后自动截图并退出
@@ -8,6 +10,7 @@ const BOARD_LAST := 18                      # 19 路棋盘的最大下标
 const CARD_FOLLOW_SEC := 0.25                # 「卡片跟随取景」的节流间隔（秒）
 const MOVE_PENDING_SEC := 12.0               # 「点下就锁」的兜底解锁：回包/事件全丢也不许把棋盘锁死
 const ModeTransitionScript := preload("res://scripts/ui/ModeTransition.gd")
+const ChoiceDialogScript := preload("res://scripts/ui/ChoiceDialog.gd")
 
 ## 启动设置面板确认（_ready 里 await 它，之后才按新配置起各服务）
 signal setup_confirmed
@@ -20,6 +23,7 @@ signal title_started
 const THINKING_FALLBACK := "Azure 思考中"
 
 var cfg: AzureConfig
+var _assistant_name := "Azure"
 ## 对局编排入口：NetClient（编排与 KataGo/LLM 都在后端服务进程）。不写死类型，与信号接线解耦。
 var agent
 var board: Board3D
@@ -65,6 +69,9 @@ var _shot_requested := false               # 命令行带 --shot= / --demo：截
 var _services_prewarmed := false           # 已经拉过「只起语音」的预热启动器（只对质量引擎用）
 var _local_tts_loading := false            # 本地质量引擎正在加载：客户端不出系统语音（只显示文字）
 const AI_DEDUP_WINDOW := 8                 # 防复读窗口（兜底判据）：后端已按同样窗口去重，这里只兜 WS 重连后的乱序
+## 布局阶段（<10 手）不显示胜率 / 目差：早期 KataGo 数值噪声大，容易说出「这手限制了我」这类
+## 过早判断。到中盘才把数字放出来，进度仍由「第 N 手 / 轮到谁」小字说明。
+const INFO_MIN_MOVES := 10
 var _recent_ai_texts: Array[String] = []   # 最近说过的 AI 原话（含落子宣告）：只兜 WS 重连后乱序到达的重复句
 
 ## —— 语音配对（计划 05：合成归后端，前端只播放）——
@@ -113,6 +120,7 @@ var _typing_shown := 0.0                   # 已显示字数（浮点累计）
 var _typing_cps := 0.0                     # 当前打字速度（字/秒）
 var _typing_queue: Array[Dictionary] = []  # 排队等待打字的 {label,text}（单活跃顺序播放，防抢跑）
 static var _tone_re := RegEx.new()         # [[tone:xxx]] 语气标记（首次使用时编译）
+static var _meta_re := RegEx.new()         # [[mood:...]] / 未知双中括号标记（首次使用时编译）
 static var _action_re := RegEx.new()       # {行为} 标签（首次使用时编译）
 ## 情绪语气词：按「思考节点」插入，频率由当前情绪强度决定；预制音必须匹配上一句的语气 / 行为标签。
 const FILLER_MIN_NODES := 2                # 两个思考节点内不重复插（节点内的连播闸）
@@ -191,6 +199,9 @@ var _chat_follow := true                        # 是否跟随最新消息（在
 var _chat_font_px := 15                         # 聊天正文字号（本局内可调，不改 config）
 var _chat_line_px := 6                          # 气泡内行距
 var _lbl_moves: Label
+var _lbl_turn: Label                       # 对局进度：第几手 / 谁刚落子 / 轮到谁 / 她正在思考
+var _last_turn_color := ""                 # 最近一份 state 的最后一手颜色（黑/白）
+var _last_turn_gtp := ""                   # 最近一份 state 的最后一手坐标
 var _lbl_wr: Label
 var _lbl_score: Label
 var _lbl_score_hint: Label                     # 目差下面那行 11px 小字：量级人话（空串＝还没有形势信息）
@@ -294,6 +305,8 @@ var _btn_prev: Button                      # ◀ 上一手（只在复盘模式�
 var _btn_next: Button                      # 下一手 ▶（只在复盘模式内可见）
 var _btn_send: Button                      # 聊天发送（复盘期间与输入框一起禁用）
 
+## Godot 启动回调：先做公共初始化（配置 / 主题 / 字体 / 配对 / 音效），再等 `_boot_game()` 建世界与界面。
+## 本窗口固定是正式对局形态，桌宠由 Launcher / PetShell 负责。
 func _ready() -> void:
 	_boot_common()
 	# 围棋窗口永远只是「正式对局」：桌宠由 Launcher / PetShell 负责。
@@ -311,11 +324,13 @@ func _boot_common() -> void:
 	_peek_last_ms = -PEEK_COOLDOWN_MS             # 允许开局后第一次长闲置就窥屏
 	_last_filler_ms = _last_activity_ms           # 开局先给一个最短间隔，不因初始 mood 立刻响语气词
 	cfg = AzureConfig.load_config()
+	_assistant_name = cfg.assistant_name
 	_apply_cli_overrides()
 	_from_pet = _has_cli_arg("--from-pet")
 	_keep_game = _from_pet or _has_cli_arg("--keep-game")
-	GufengTheme.apply_preset(cfg.ui_theme)     # 建任何 UI 之前先落主题（默认雾蓝）
+	GufengTheme.apply_preset(cfg.ui_theme)     # 建任何 UI 之前先落主题（默认瓷白）
 	_mode_transition = ModeTransitionScript.new()
+	_mode_transition.assistant_name = _assistant_name
 	add_child(_mode_transition)
 	_build_pairing()                           # 语音配对状态机：只做决策，副作用回调回本文件
 	_build_sfx()                               # 对局音效：预加载 6 个音频、4 个播放器轮转
@@ -342,7 +357,8 @@ func _boot_game() -> void:
 	_build_board()
 	_build_ui()
 	_build_title_screen()                      # 主界面：纸幕封面（棋盘与化身在纸幕后）
-	_prewarm_local_services()                  # 封面 / 设置面板期间先把本地语音（按记住的音色）起起来
+	if cfg.tts_enabled:
+		_prewarm_local_services()              # 只有这次要语音时才预热：默认静音启动更快
 	await _maybe_show_title()                  # 首次启动：等「开始对局」
 	if _from_pet and _mode_transition != null:
 		# 棋盘 / 侧栏已经建好就淡开纸，不再等语音服务预热：否则桌宠拉起的窗口会长时间
@@ -352,7 +368,12 @@ func _boot_game() -> void:
 		_handle_cli()                          # 只拍封面：不起服务 / 不叠问候，避免聊天面板透在纸幕后
 		return
 	if not _from_pet:
-		await _maybe_show_setup()              # 桌宠拉起的围棋窗口沿用已有配置，不再弹启动设置
+		# v5.0.9：通用设置已搬到启动选择页；围棋窗口不再在开局前弹「出发前的准备」。
+		# `--setup` 只是截图调试入口，仍可强制画出来。
+		if _has_cli_arg("--setup"):
+			await _maybe_show_setup()
+		# 语音朗读开关也属于通用设置：在选择页配好，围棋窗口不再二次询问。
+		# （桌宠仍保留一次询问，见 PetShell。）
 	if not _shot_requested:
 		var cosy := await _maybe_ask_cosyvoice()
 		var quality: bool = bool(cosy.get("quality", false))
@@ -393,6 +414,7 @@ static func should_start_in_pet_mode(enabled: bool, user_args: PackedStringArray
 			force = true
 	return force or enabled
 
+## 只查 `--` 之后的用户参数：命中等值参数返回真，用于开关桌宠 / 截图 / 保留棋局等启动行为。
 func _has_cli_arg(want: String) -> bool:
 	for a in OS.get_cmdline_user_args():
 		if a == want:
@@ -403,6 +425,7 @@ func _has_cli_arg(want: String) -> bool:
 
 const PetModeScript := preload("res://scripts/ui/PetMode.gd")
 
+## 建桌宠 2D 层：PetMode 铺满透明窗，并把「进对局 / 窥屏 / 说话 / 状态 / 静音 / 退出 / 摸头」信号接到本文件。
 func _build_pet_ui() -> void:
 	_pet_layer = CanvasLayer.new()
 	_pet_layer.name = "PetLayer"
@@ -413,6 +436,10 @@ func _build_pet_ui() -> void:
 	root.theme = GufengTheme.build_theme(_font)
 	_pet_layer.add_child(root)
 	_pet_ui = PetModeScript.new()
+	_pet_ui.assistant_name = cfg.assistant_name
+	_pet_ui.assistant_mark = cfg.assistant_mark
+	_pet_ui.assistant_color = cfg.assistant_color
+	_pet_ui.pet_texture_path = cfg.pet_texture_path
 	_pet_ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_pet_ui.theme = root.theme
 	root.add_child(_pet_ui)
@@ -424,6 +451,7 @@ func _build_pet_ui() -> void:
 	_pet_ui.quit_requested.connect(_pet_quit)
 	_pet_ui.interacted.connect(_pet_on_interact)
 
+## 把窗口切成桌宠形态：无边框、置顶、透明、禁止缩放，尺寸取 `PetMode.WINDOW_SIZE` 并恢复上次位置；无头模式直接跳过。
 func _enter_pet_window() -> void:
 	if DisplayServer.get_name() == "headless":
 		return
@@ -433,11 +461,12 @@ func _enter_pet_window() -> void:
 	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_TRANSPARENT, true)
 	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_RESIZE_DISABLED, true)
 	get_viewport().transparent_bg = true
-	DisplayServer.window_set_title("Azure · 桌宠")
+	DisplayServer.window_set_title("%s · 桌宠" % _assistant_name)
 	DisplayServer.window_set_size(PetMode.WINDOW_SIZE)
 	if _pet_ui != null:
 		_pet_ui.restore_window_position()
 
+## 把窗口切回正式对局形态：1280×800、取消置顶，按当前屏幕居中（`--from-pet` 不重新居中），再收起桌宠层 / 恢复对局界面。
 func _enter_game_window() -> void:
 	if DisplayServer.get_name() != "headless":
 		# 透明标志保留在 OS 层（运行期重新打开并不可靠）；正式界面的不透明由
@@ -447,7 +476,7 @@ func _enter_game_window() -> void:
 		DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, false)
 		DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_RESIZE_DISABLED, false)
 		get_viewport().transparent_bg = false
-		DisplayServer.window_set_title("Azure · 围棋陪练")
+		DisplayServer.window_set_title("%s · 围棋陪练" % _assistant_name)
 		DisplayServer.window_set_size(Vector2i(1280, 800))
 		if not _from_pet:
 			# 桌宠拉起的窗口：屏幕与位置已由 Launcher 按桌宠所在显示器选好，
@@ -480,6 +509,7 @@ func _hide_game_for_pet() -> void:
 	if avatar != null:
 		avatar.visible = false
 
+## 与 `_hide_game_for_pet` 配对：按保存的可见性恢复 3D 环境、正式 UI、棋盘与化身。
 func _restore_game_for_pet() -> void:
 	if _world_env != null and _game_saved_env != null:
 		_world_env.environment = _game_saved_env
@@ -543,6 +573,7 @@ func _return_to_pet() -> void:
 		tts.play_filler("happy", true)
 	_bump_activity()
 
+## 主界面「退出」：桌宠拉起的窗口直接退出（由桌宠收尾），启用桌宠时回桌宠，否则真正退出进程。
 func _on_title_quit() -> void:
 	if _from_pet:
 		get_tree().quit()                     # 桌宠进程会监测本进程退出并恢复
@@ -551,15 +582,18 @@ func _on_title_quit() -> void:
 	else:
 		get_tree().quit()
 
+## 桌宠菜单「退出」：先保存窗口位置，再退出整个进程。
 func _pet_quit() -> void:
 	if _pet_ui != null:
 		_pet_ui.save_window_position()
 	get_tree().quit()
 
+## 桌宠形态下重设窗口标题；延迟调用是为了覆盖引擎首帧回填的项目名。
 func _refresh_pet_title() -> void:
 	if _pet_active and DisplayServer.get_name() != "headless":
-		DisplayServer.window_set_title("Azure · 桌宠")
+		DisplayServer.window_set_title("%s · 桌宠" % _assistant_name)
 
+## Godot 通知回调：收到关窗请求时，桌宠形态存档后退出，对局形态在启用桌宠时退回桌宠；其余通知忽略。
 func _notification(what: int) -> void:
 	if what != NOTIFICATION_WM_CLOSE_REQUEST or not _pet_feature_on:
 		return
@@ -577,18 +611,19 @@ func _pet_greet() -> void:
 	_pet_ui.set_online(false, "正在连接后端…")
 	_pet_ui.set_mood({"v": _mood_v, "c": _mood_c, "a": _mood_a, "name": _mood_name})
 	var name := cfg.prompt_user_name
-	var welcome := "嗯~ %s，来下棋吧...我会陪你的 (｡･ω･｡)" % name
+	var prof := AssistantProfiles.profile(cfg.assistant_id)
+	# 桌宠开场用桌宠口吻；围棋窗口的 _greet() 才用 go_greeting。
+	var plain := str(prof.get("pet_greeting", "%s，我在这里。")) % name
 	var spoken := false
 	if tts != null and tts.enabled and not _pet_ui.is_muted():
-		spoken = tts.play_welcome(name)
+		spoken = tts.play_welcome(name, cfg.assistant_id)
 		if spoken:
-			_pet_ui.show_bubble(welcome, 8.0)
+			_pet_ui.show_bubble(plain, 8.0)
 		else:
-			var plain := "嗯，%s，我在这里。右键可以找我下棋，也可以让我看看你在忙什么。" % name
 			tts.speak_system(plain, 0, "idle")
 			_pet_ui.show_bubble(plain, 8.0)
 	else:
-		_pet_ui.show_bubble("嗯，%s，我在这里。右键可以找我下棋。" % name, 8.0)
+		_pet_ui.show_bubble(plain, 8.0)
 
 ## 左键摸头：视觉反馈 + 本地语气词 + 后端情绪增量；同区域数值变化用 /api/mood 补一次。
 func _pet_on_interact() -> void:
@@ -614,14 +649,16 @@ func _pet_on_interact() -> void:
 		agent.player_interaction("patted")
 		get_tree().create_timer(0.35).timeout.connect(_pet_fetch_mood)
 		if _pet_memory_on and _pet_pat_count % 5 == 0:
-			agent.memory_write("你摸了摸 Azure 的头。", "桌宠")
+			agent.memory_write("你摸了摸 %s 的头。" % _assistant_name, "桌宠")
 
+## 桌宠静音开关信号：同步按钮状态，静音时立刻停掉正在播放的语音。
 func _pet_on_mute(muted: bool) -> void:
 	if _pet_ui != null:
 		_pet_ui.set_muted(muted)
 	if muted and tts != null:
 		tts.stop()
 
+## 桌宠「说句话」：未连后端时用本地短句兜底；在线且空闲时改走 `idle_remark()`，忙时只提示稍等。
 func _pet_request_talk() -> void:
 	if _pet_ui == null:
 		return
@@ -696,12 +733,14 @@ func _pet_show_status() -> void:
 		)
 	)
 
+## 拼桌宠状态气泡：第一行是三维心情（离线标「离线缓存」），第二行接传入的记忆 / 记忆库说明。
 func _pet_status_text(memory_line: String) -> String:
 	var head := "心情：%s\n" % PetMode.mood_summary(_mood_v, _mood_c, _mood_a, _mood_name)
 	if not _pet_online:
 		head = "心情（离线缓存）：%s\n" % PetMode.mood_summary(_mood_v, _mood_c, _mood_a, _mood_name)
 	return head + memory_line
 
+## 拉一次后端心情并复用 `_on_mood_changed` 更新状态；无客户端或正在拉取时仍会回调 `done`，避免调用方挂住。
 func _pet_fetch_mood(done := Callable()) -> void:
 	if agent == null:
 		if done.is_valid():
@@ -719,6 +758,7 @@ func _pet_fetch_mood(done := Callable()) -> void:
 		if done.is_valid():
 			done.call())
 
+## 静默刷新长期记忆开关与条数（`/api/memory/stats`），失败不提示、不改界面。
 func _pet_refresh_memory() -> void:
 	if agent == null:
 		return
@@ -747,6 +787,7 @@ func _pet_say_local(text: String, speak := true) -> void:
 	else:
 		tts.speak_system(text, 0, "idle")
 
+## 按当前心情区域抽一句桌宠本地反应，避开上一句；返回挑中的文本。
 func _pet_pick_local_line() -> String:
 	var band := PetMode.mood_band(_mood_name, _mood_v)
 	var line := ""
@@ -794,6 +835,7 @@ func _pet_play_speech(payload: Dictionary) -> void:
 	})
 	_pet_pump_audio()
 
+## 串行取桌宠语音：逐条 GET `/api/tts/audio/{id}` 播放，切进对局或静音时丢弃晚到的音频，取完继续下一条。
 func _pet_pump_audio() -> void:
 	if _pet_audio_busy or _pet_audio_queue.is_empty() or agent == null:
 		return
@@ -820,11 +862,16 @@ func _pet_tick(delta: float) -> void:
 		_last_activity_ms = now
 		if _idle:
 			_idle = false
+	var proactive: Dictionary = {}
+	if cfg != null:
+		proactive = AssistantProfiles.proactive(cfg.assistant_id)
 	if not _idle and now - _last_activity_ms >= int(IDLE_SEC * 1000.0):
 		_idle = true
-		_next_talk_ms = now + int(idle_talk_delay(_hour_now(), false, true, 0.0) * 1000.0)
+		_next_talk_ms = now + int(idle_talk_delay(_hour_now(), false, true, 0.0,
+			proactive) * 1000.0)
 	if _idle and now >= _next_talk_ms and agent != null and not agent.busy:
-		_next_talk_ms = now + int(idle_talk_delay(_hour_now(), false, false, randf()) * 1000.0)
+		_next_talk_ms = now + int(idle_talk_delay(_hour_now(), false, false, randf(),
+			proactive) * 1000.0)
 		_idle_muted = false
 		_request_idle_talk(now)
 	if _peek_busy:
@@ -852,6 +899,8 @@ static func hidden_launcher_args(vbs: String, script: String, quality: bool, wai
 			out.append("-NoWaitTts")
 	return out
 
+## 按配置与运行环境决定是否拉起本地服务链（`dev_local.ps1`，优先走 VBS 隐藏窗口），成功返回真并写状态栏。
+## 无头 / 非本机后端 / 已托管 / 已拉起过（非质量引擎且非仅语音）一律跳过。
 func _maybe_start_local_services(quality_tts := false, wait_tts := false, tts_only := false) -> bool:
 	if DisplayServer.get_name() == "headless":
 		return false                              # 无头测试 / 自检：不拉起服务
@@ -859,20 +908,25 @@ func _maybe_start_local_services(quality_tts := false, wait_tts := false, tts_on
 		return false                              # 桌宠启动时已拉起过：进对局不重复起一套
 	if not cfg.auto_start_services:
 		return false
-	if not _is_local_url(cfg.backend_url):
+	if not _is_local_url(cfg.effective_backend_url()):
 		return false
 	if OS.get_environment("AZURE_SERVICES_MANAGED") == "1" and not quality_tts:
 		return false                              # dev_local 已托管基础服务；只有切 CosyVoice 才再拉起一次
-	var script := _dev_local_script()
-	if not FileAccess.file_exists(script):
-		return false                              # 导出包 / 非源码运行：没有启动器，静默跳过
+	var root := _service_root()
+	if root == "":
+		return false                              # 导出包被拷到别处 / 非源码运行：静默跳过
+	var script := root.path_join("dev_local.ps1")
 	# 优先走 VBS 隐藏启动：OS.create_process 直接拉 powershell.exe 时，Windows 仍可能给
 	# 控制台应用分配一个可见窗口（选「等待 CosyVoice」时该进程会存活 1–3 分钟，看起来像
 	# 「又开了一个窗口」）。VBS 里 sh.Run(cmd, 0, False) 把 PowerShell 连同子进程彻底隐藏。
-	var vbs := _repo_root().path_join("tools/run_hidden_dev_local.vbs")
+	var vbs := root.path_join("tools/run_hidden_dev_local.vbs")
 	var pid := -1
 	if FileAccess.file_exists(vbs):
 		var vargs := hidden_launcher_args(vbs, script, quality_tts, wait_tts, tts_only)
+		# v4.8.0：把当前助手带给 dev_local，让后端用对应的分库启动。
+		if cfg != null and cfg.assistant_id != "":
+			vargs.append("-Assistant")
+			vargs.append(cfg.assistant_id)
 		var wscript := OS.get_environment("SystemRoot").path_join("System32/wscript.exe")
 		if wscript == "" or not FileAccess.file_exists(wscript):
 			wscript = "wscript.exe"
@@ -889,6 +943,9 @@ func _maybe_start_local_services(quality_tts := false, wait_tts := false, tts_on
 			args.append("-QualityTts")
 			if not wait_tts:
 				args.append("-NoWaitTts")
+		if cfg != null and cfg.assistant_id != "":
+			args.append("-Assistant")
+			args.append(cfg.assistant_id)
 		pid = OS.create_process(ps, args)
 	if pid > 0:
 		_services_started = true
@@ -916,7 +973,7 @@ func _prewarm_local_services() -> void:
 		return
 	if _services_started:
 		return                                      # 桌宠启动时整套服务已经在跑
-	if not cfg.auto_start_services or not _is_local_url(cfg.backend_url):
+	if not cfg.auto_start_services or not _is_local_url(cfg.effective_backend_url()):
 		return
 	if not FileAccess.file_exists(_dev_local_script()):
 		return                                      # 导出包 / 非源码运行：没有启动器
@@ -959,7 +1016,7 @@ func _maybe_ask_cosyvoice() -> Dictionary:
 	if _services_prewarmed:
 		# 预热已经在后台加载 CosyVoice：不再弹「等不等」，也不挡住进对局——
 		# 先只显示文字（客户端此时会压掉系统语音），质量引擎起好后自动接上。
-		_set_status("CosyVoice 正在后台加载，先只显示文字；起好后自动用 Azure 音色。")
+		_set_status("CosyVoice 正在后台加载，先只显示文字；起好后自动接上当前音色。")
 		return out
 	out["wait"] = await _show_cosyvoice_dialog()
 	return out
@@ -975,12 +1032,13 @@ func _can_ask_cosyvoice() -> bool:
 		return false
 	return FileAccess.file_exists(_dev_local_script())
 
+## 判断本地语音是否由本程序接管：需开启朗读、朗读方式为本地、且后端与本地语音地址都在本机。
 func _local_tts_managed() -> bool:
 	if not cfg.tts_enabled:
 		return false
 	if cfg.tts_mode != "local":
 		return false
-	if not _is_local_url(cfg.backend_url):
+	if not _is_local_url(cfg.effective_backend_url()):
 		return false
 	if not _is_local_url(cfg.tts_local_base_url):
 		return false
@@ -1008,7 +1066,7 @@ func _wait_local_tts_ready(wait_for_cosy := false) -> void:
 		await get_tree().create_timer(2.0).timeout
 	_local_tts_loading = false                    # 就绪 / 超时都解除：超时后真连不上再按原逻辑降级
 	if ready:
-		_set_status("CosyVoice 已就绪（Azure 克隆音色），开始对局。")
+		_set_status("CosyVoice 已就绪（%s 音色），开始对局。" % cfg.tts_local_voice if cfg.tts_local_voice != "" else "CosyVoice 已就绪，开始对局。")
 		print("[TTS] CosyVoice 已就绪")
 	else:
 		_set_status("CosyVoice 启动超时，先用当前语音。", true)
@@ -1028,7 +1086,7 @@ func _watch_local_tts_ready() -> void:
 			_local_tts_loading = false
 			if tts != null:
 				tts.set_suppress_system(false)
-			_set_status("CosyVoice 已就绪（Azure 克隆音色），接下来用 Azure 音色。")
+			_set_status("CosyVoice 已就绪（%s 音色），接下来用这个音色。" % cfg.tts_local_voice if cfg.tts_local_voice != "" else "CosyVoice 已就绪，接下来用它合成。")
 			return
 	if _local_tts_loading:
 		_local_tts_loading = false
@@ -1036,27 +1094,49 @@ func _watch_local_tts_ready() -> void:
 			tts.set_suppress_system(false)
 		_set_status("CosyVoice 仍在加载，先用当前语音。", true)
 
-func _show_cosyvoice_dialog() -> bool:
-	var dlg := ConfirmationDialog.new()
-	dlg.title = "本地语音"
-	dlg.dialog_text = "CosyVoice 质量引擎还没起好。\n\n等待：约 1–3 分钟，音色更接近 Azure。\n不等：先只显示文字（不退回系统语音），CosyVoice 起好后自动接上。"
-	dlg.ok_button_text = "等待 CosyVoice"
-	dlg.cancel_button_text = "先不等"
-	dlg.exclusive = true
+## 启动询问：这次要不要开语音朗读。默认「先静音」——TTS 合成会拖慢棋局与聊天；
+## 选开启后立即写回 config.json，并在本次运行内用当前朗读方式。
+func _maybe_ask_tts_on_start() -> void:
+	if DisplayServer.get_name() == "headless" or _from_pet or _cli_visual_only():
+		return
+	var dlg = ChoiceDialogScript.new()
+	dlg.title_text = "语音朗读"
+	dlg.body_text = ("这次要开启语音朗读吗？\n\n"
+		+ "先静音（推荐）：棋局与聊天出字最快，随时可在右侧 ⚙「语音朗读」热切换。\n"
+		+ "开启语音：按当前朗读方式合成；桌宠聊天保持「预制音」时仍然出字很快。")
+	dlg.ok_text = "开启语音"
+	dlg.cancel_text = "先静音"
 	add_child(dlg)
-	var state := {"closed": false, "wait": false}
-	dlg.confirmed.connect(func():
-		state["wait"] = true
-		state["closed"] = true
-	)
-	dlg.canceled.connect(func():
-		state["closed"] = true
-	)
-	dlg.popup_centered()
-	while not bool(state["closed"]):
-		await get_tree().process_frame
+	var on: bool = await dlg.finished
 	dlg.queue_free()
-	return bool(state["wait"])
+	cfg.tts_enabled = on
+	cfg.save()
+	if tts != null:
+		tts.enabled = on
+		if not on:
+			tts.stop()
+	if agent != null:
+		agent.tts_enabled = on
+	if _tts_status != null:
+		_tts_status.text = ("已开启朗读 · " + cfg.tts_route_label()) if on else "未开启朗读（静音）"
+	if on:
+		_prewarm_local_services()
+	_set_status("语音朗读：" + ("开启" if on else "关闭（静音）"))
+
+## 弹「等不等 CosyVoice」自绘对话框（`ChoiceDialog.gd`），等玩家选择后返回是否等待。
+func _show_cosyvoice_dialog() -> bool:
+	var dlg = ChoiceDialogScript.new()
+	dlg.title_text = "本地语音"
+	dlg.body_text = ("CosyVoice 质量引擎还没起好。\n\n"
+		+ "等待：约 1–3 分钟，音色更接近原声。\n"
+		+ "不等：先只显示文字（不退回系统语音），CosyVoice 起好后自动接上。")
+	dlg.ok_text = "等待 CosyVoice"
+	dlg.cancel_text = "先不等"
+	dlg.ok_first = true                       # 「等待」是这次询问的主操作，放左边
+	add_child(dlg)
+	var wait: bool = await dlg.finished
+	dlg.queue_free()
+	return bool(wait)
 
 ## 读一次本地 TTS 的 /health；失败 / 超时返回空字典。
 func _tts_health_once() -> Dictionary:
@@ -1084,6 +1164,7 @@ func _tts_health_once() -> Dictionary:
 	req.queue_free()
 	return box["data"] as Dictionary
 
+## 由本地 TTS 的 `/health` 回包判断质量引擎是否已加载：`model_dir` 或 `model_dir_sft` 非空即为就绪，空字典为否。
 func _cosyvoice_ready(h: Dictionary) -> bool:
 	if h.is_empty():
 		return false
@@ -1103,7 +1184,7 @@ func _poll_setup_tts_state(label: Label) -> void:
 		if not is_instance_valid(label):
 			return
 		if _cosyvoice_ready(h):
-			label.text = "本地语音：CosyVoice 已就绪（Azure 克隆音色）"
+			label.text = "本地语音：CosyVoice 已就绪（%s 音色）" % cfg.tts_local_voice if cfg.tts_local_voice != "" else "本地语音：CosyVoice 已就绪"
 			label.add_theme_color_override("font_color", GufengTheme.INK)
 			return
 		if not h.is_empty():
@@ -1124,11 +1205,32 @@ func _tts_base_url() -> String:
 		base = base.substr(0, base.length() - 3)
 	return base
 
+## 返回 `res://` 的上一级绝对路径（源码运行时的仓库根）。
 func _repo_root() -> String:
 	return ProjectSettings.globalize_path("res://").simplify_path().path_join("..").simplify_path()
 
+## 返回仓库根下的 `dev_local.ps1` 路径（启动本地服务的脚本）。
 func _dev_local_script() -> String:
 	return _repo_root().path_join("dev_local.ps1")
+
+## 服务链根目录（v5.0.4）：源码运行 = 仓库根；导出包 = exe 所在目录，再往上找（build/<pkg>/）。
+## 两个起点都试，找不到 `dev_local.ps1` 就返回空串——包被拷到别处时保持「客户端只连外部后端」。
+func _service_root() -> String:
+	var starts: Array[String] = []
+	var res_dir := ProjectSettings.globalize_path("res://").simplify_path()
+	if res_dir != "":
+		starts.append(res_dir)
+	var exe_dir := OS.get_executable_path().get_base_dir().simplify_path()
+	if exe_dir != "" and exe_dir != res_dir:
+		starts.append(exe_dir)
+	for s in starts:
+		var d := s
+		for _i in range(3):
+			if FileAccess.file_exists(d.path_join("dev_local.ps1")) \
+					and FileAccess.file_exists(d.path_join("tools/run_hidden_dev_local.vbs")):
+				return d
+			d = d.path_join("..").simplify_path()
+	return ""
 
 ## 本机后端判断：只有 127.0.0.1 / localhost / ::1 才允许自动拉起本地服务。
 static func _is_local_url(url: String) -> bool:
@@ -1181,10 +1283,12 @@ func _build_sfx() -> void:
 
 # ================= 世界与棋盘 =================
 
+## 取中文字体：统一由 `GufengTheme.font()` 提供，避免各文件各写一套。
 func _make_cjk_font() -> Font:
 	# 现代深色主题：无衬线优先（字体定义只在 GufengTheme 一处）
 	return GufengTheme.font()
 
+## 建 3D 世界：主题底色的环境、方向光、风场与化身（含自发光），挂到主场景。
 func _build_world() -> void:
 	_world_env = WorldEnvironment.new()
 	var we := _world_env
@@ -1208,9 +1312,13 @@ func _build_world() -> void:
 	add_child(ambience)
 	avatar = AzureAvatar.new()
 	avatar.vrm_path = cfg.vrm_path
+	avatar.mouth_open_scale = float(
+		AssistantProfiles.profile(cfg.assistant_id).get("mouth_open_scale", 1.0))
 	avatar.wind_source = ambience
 	add_child(avatar)
+	avatar.set_glow(cfg.avatar_glow)           # 人物自发光：0=关闭，材质层 emission
 
+## 建 `Board3D` 并接好落子 / 摸头 / 视角变化信号，给化身接视线与摸头目标，再按配置开关领地图。
 func _build_board() -> void:
 	board = Board3D.new()
 	add_child(board)
@@ -1225,13 +1333,14 @@ func _build_board() -> void:
 
 # ================= 界面 =================
 
+## 建正式界面：UI 根节点与主题，再依次搭定式卡片、形势卡、右栏、左栏、贴边开关并落位。
 func _build_ui() -> void:
 	_ui_layer = CanvasLayer.new()
 	var layer := _ui_layer
 	add_child(layer)
 
 	var root := Control.new()
-	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var th := GufengTheme.build_theme(_font)   # 现代深色主题：没被单独覆盖的控件也吃到这套皮
 	root.theme = th
@@ -1456,6 +1565,7 @@ func _follow_joseki_card() -> void:
 	_joseki_card.position = target
 	_joseki_card_home = target
 
+## 收集窗口尺寸、棋盘格子矩形、已展开侧栏与形势纸签，交给纯函数 `joseki_anchor` 算卡片落点。
 func _joseki_card_anchor() -> Vector2:
 	var vp := get_viewport().get_visible_rect().size
 	var board_cells := _board_cell_rects()
@@ -1555,19 +1665,26 @@ func _build_right_panel(root: Control) -> void:
 	head.add_child(hrow)
 	var hv := VBoxContainer.new()
 	hv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hv.add_theme_constant_override("separation", 1)
 	hrow.add_child(hv)
+	var overline := Label.new()
+	overline.text = "AI COMPANION  /  GO  /  01"
+	overline.add_theme_font_size_override("font_size", 9)
+	overline.add_theme_color_override("font_color", Color(GufengTheme.HEADER_MUTED, 0.96))
+	hv.add_child(overline)
 	var t1 := Label.new()
-	t1.text = "Azure · 围棋陪练"
-	t1.add_theme_font_size_override("font_size", 20)
-	t1.add_theme_color_override("font_color", GufengTheme.PAPER_WARM)
+	t1.text = "%s · 围棋陪练" % _assistant_name
+	t1.add_theme_font_override("font", GufengTheme.display_font())
+	t1.add_theme_font_size_override("font_size", 22)
+	t1.add_theme_color_override("font_color", GufengTheme.HEADER_FG)
 	hv.add_child(t1)
 	var t2 := Label.new()
-	t2.text = "青蓝色 · 永恒17岁 · 天才少女 · 右键拖拽旋转视角 · 滚轮缩放"
+	t2.text = cfg.assistant_tagline if cfg != null else _assistant_name
 	t2.add_theme_font_size_override("font_size", 11)
-	t2.add_theme_color_override("font_color", Color(GufengTheme.PAPER_WARM, 0.88))
+	t2.add_theme_color_override("font_color", Color(GufengTheme.HEADER_MUTED, 0.94))
 	t2.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hv.add_child(t2)
-	hrow.add_child(GufengTheme.seal_char("弈"))      # 青蓝单字徽标：整块面板最重的一笔
+	hrow.add_child(GufengTheme.seal_char(cfg.assistant_mark if cfg != null else "A"))
 	_rule(vb)
 
 	# 信息栏
@@ -1598,10 +1715,15 @@ func _build_right_panel(root: Control) -> void:
 	_lbl_score_hint.add_theme_color_override("font_color", GufengTheme.INK_SOFT)
 	score_col.add_child(_lbl_score_hint)
 	info.add_child(score_col)
+	_lbl_turn = Label.new()
+	_lbl_turn.text = "第 0 手 · 轮到你（黑）落子"
+	_lbl_turn.add_theme_font_size_override("font_size", 11)
+	_lbl_turn.add_theme_color_override("font_color", GufengTheme.INK_SOFT)
+	_lbl_turn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vb.add_child(_lbl_turn)
 	_chk_pass = CheckBox.new()
-	_chk_pass.text = "允许Azure虚着"
 	_chk_pass.toggled.connect(_on_allow_pass_toggled)
-	_style_check(_chk_pass, "允许 Azure 虚着")
+	_style_check(_chk_pass, "允许虚着")
 	info.add_child(_chk_pass)
 
 	# 定式导学：开关 + 频率合一（关闭 / 低 25% / 中 50% / 高 75% / 总是 100%）。改动即时写回 config.json 并对当前对局生效。
@@ -1682,11 +1804,14 @@ func _build_right_panel(root: Control) -> void:
 	_drift_opt.selected = drift_level_index(cfg.emotion_drift, cfg.drift_base)   # 只显示，不回写 config.json
 	_drift_opt.item_selected.connect(_on_drift_level_selected)
 	drawer.add_child(_drift_opt)
+	_acc_check(drawer, "语音朗读（TTS）", cfg.tts_enabled, "tts",
+		"开：按当前朗读方式合成；关：只显示文字，棋局 / 聊天最快。随时热切换，立即生效")
 	_acc_check(drawer, "同步说话", cfg.tts_sync_speak, "sync",
 		"开启：落子宣告等语音开口再显示（棋子揭示与语音同步）；点评 / 聊天等文字先到、语音随后播。"
 		+ "关闭：所有文字立即显示")
 	_acc_check(drawer, "整段合成", cfg.tts_batch_speak, "batch",
-		"开启：Azure 连发的多条消息合并成一段、连续朗读；关闭：逐句合成，第一句播完等第二句合成（想边听边等选它）")
+		"开启：%s 连发的多条消息合并成一段、连续朗读；关闭：逐句合成，第一句播完等第二句合成（想边听边等选它）"
+		% _assistant_name)
 	_acc_check(drawer, "长句合并", cfg.tts_long_chunk, "chunk",
 		"单次 TTS 合成字数上限：关=100（更快出第一句，默认）；开=160（长句一次合成、但首句更慢）。"
 		+ "改完重启后端才生效（分块在后端做）")
@@ -1695,6 +1820,9 @@ func _build_right_panel(root: Control) -> void:
 		"落子、提子、虚着、终局的轻音效；关闭后完全静音（不影响语音朗读）→ 立即生效")
 	_acc_check(drawer, "棋盘坐标", true, "coords",
 		"显示 / 隐藏棋盘四边的 A–T、19–1 坐标（本局内生效，不改 config.json）")
+	_acc_check(drawer, "知晓另一位助手", cfg.cross_assistant_enabled, "cross",
+		"空闲时只读另一位助手的元数据（陪伴时间 / 局数 / 资料处理次数 / 心情），写进她自己的记忆；"
+		+ "看不到对方的聊天、记忆与日程细节。默认开")
 	var chat_font_opt := OptionButton.new()
 	chat_font_opt.add_item("聊天字号：小 13", 0)
 	chat_font_opt.add_item("聊天字号：标准 15", 1)
@@ -1723,6 +1851,18 @@ func _build_right_panel(root: Control) -> void:
 	sfx_vol.value_changed.connect(func(v): _on_sfx_volume(v, false))
 	sfx_vol.drag_ended.connect(func(_c): _on_sfx_volume(sfx_vol.value, true))
 	drawer.add_child(sfx_vol)
+	var glow_lbl := _field_label("人物自发光")
+	glow_lbl.tooltip_text = "VRM 材质的自发光强度；0 = 关闭。拖动即时生效，松手保存"
+	drawer.add_child(glow_lbl)
+	var glow_vol := HSlider.new()
+	glow_vol.min_value = 0.0
+	glow_vol.max_value = 1.0
+	glow_vol.step = 0.05
+	glow_vol.value = cfg.avatar_glow
+	glow_vol.custom_minimum_size = Vector2(0, 18)
+	glow_vol.value_changed.connect(func(v): _on_avatar_glow(v, false))
+	glow_vol.drag_ended.connect(func(_c): _on_avatar_glow(glow_vol.value, true))
+	drawer.add_child(glow_vol)
 	# 领地热力图（v3.11.5）：默认关；后端每次落子后复用既有分析推 ownership，前端只渲染
 	_acc_check(drawer, "领地热力图", cfg.ownership_enabled, "ownership",
 		"按 KataGo 逐点归属显示双方势力（墨色=黑 / 纸白=白），只做视觉辅助、不改变对局；关闭后立即隐藏")
@@ -1814,7 +1954,7 @@ func _build_right_panel(root: Control) -> void:
 	var inp_row := HBoxContainer.new()
 	vb.add_child(inp_row)
 	_chat_input = LineEdit.new()
-	_chat_input.placeholder_text = "和Azure聊天..."
+	_chat_input.placeholder_text = "和%s聊天..." % _assistant_name
 	_chat_input.max_length = 200
 	_chat_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_chat_input.text_submitted.connect(func(_t): _send_chat())
@@ -1931,16 +2071,23 @@ func _build_left_panel(root: Control) -> void:
 	head.add_child(hrow)
 	var hv := VBoxContainer.new()
 	hv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hv.add_theme_constant_override("separation", 1)
 	hrow.add_child(hv)
+	var overline := Label.new()
+	overline.text = "VOICE  /  LOCAL FIRST  /  02"
+	overline.add_theme_font_size_override("font_size", 9)
+	overline.add_theme_color_override("font_color", Color(GufengTheme.HEADER_MUTED, 0.96))
+	hv.add_child(overline)
 	var t1 := Label.new()
 	t1.text = "语音朗读"
-	t1.add_theme_font_size_override("font_size", 18)
-	t1.add_theme_color_override("font_color", GufengTheme.PAPER_WARM)
+	t1.add_theme_font_override("font", GufengTheme.display_font())
+	t1.add_theme_font_size_override("font_size", 20)
+	t1.add_theme_color_override("font_color", GufengTheme.HEADER_FG)
 	hv.add_child(t1)
 	var t2 := Label.new()
 	t2.text = "云端 OpenAI 兼容语音服务 / Windows 系统语音 · 侧栏收起后依然朗读"
 	t2.add_theme_font_size_override("font_size", 11)
-	t2.add_theme_color_override("font_color", Color(GufengTheme.PAPER_WARM, 0.88))
+	t2.add_theme_color_override("font_color", Color(GufengTheme.HEADER_MUTED, 0.94))
 	t2.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hv.add_child(t2)
 	hrow.add_child(GufengTheme.seal_char("音"))
@@ -1949,7 +2096,7 @@ func _build_left_panel(root: Control) -> void:
 	var chk := CheckBox.new()
 	chk.button_pressed = cfg.tts_enabled
 	chk.toggled.connect(_on_tts_enabled)
-	_style_check(chk, "朗读 Azure 的话")
+	_style_check(chk, "朗读她的话")
 	vb.add_child(chk)
 
 	vb.add_child(_field_label("朗读方式"))
@@ -2106,6 +2253,7 @@ func _build_left_panel(root: Control) -> void:
 	tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	vb.add_child(tip)
 
+## 建一个 12px 墨色字段标签（左栏表单用），返回该 Label。
 func _field_label(text: String) -> Label:
 	var l := Label.new()
 	l.text = text
@@ -2122,6 +2270,7 @@ func _rule(parent: Node, alpha := 0.26) -> void:
 	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(r)
 
+## 统一下勾选框样式：可选设置文本，字号 12px、文字与勾选图标统一用墨色。
 func _style_check(chk: CheckBox, txt := "") -> void:
 	if txt != "":
 		chk.text = txt
@@ -2168,6 +2317,7 @@ func _build_toggles(root: Control) -> void:
 	GufengTheme.apply_bare_button(_left_toggle)
 	root.add_child(_left_toggle)
 
+## 设置左 / 右栏开合状态并重新布局（带滑动动画）。
 func _set_panel_open(which: String, open: bool) -> void:
 	if which == "left":
 		_left_open = open
@@ -2183,17 +2333,30 @@ func _apply_panel_layout(animated := true, dur := 0.18, apply_board := true) -> 
 	var ll := 0.0 if _left_open else -float(PANEL_W)
 	var lr := float(PANEL_W) if _left_open else 0.0
 	if animated:
+		# 收起的一侧在滑出前保持可见，滑完再整块隐藏：否则面板的阴影会从屏幕边缘
+		# 留下一条 20px 的浅色竖带（浅色主题下非常显眼，v5.0.0 修复）。
+		if _left_open:
+			_left_panel.visible = true
+		if _right_open:
+			_right_panel.visible = true
 		var tw := create_tween().set_parallel(true)
 		tw.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)   # 工具栏「飞入」的手感：起步快、贴边稳
 		tw.tween_property(_right_panel, "offset_left", rl, dur)
 		tw.tween_property(_right_panel, "offset_right", rr, dur)
 		tw.tween_property(_left_panel, "offset_left", ll, dur)
 		tw.tween_property(_left_panel, "offset_right", lr, dur)
+		tw.chain().tween_callback(func():
+			if not _left_open:
+				_left_panel.visible = false
+			if not _right_open:
+				_right_panel.visible = false)
 	else:
 		_right_panel.offset_left = rl
 		_right_panel.offset_right = rr
 		_left_panel.offset_left = ll
 		_left_panel.offset_right = lr
+		_left_panel.visible = _left_open
+		_right_panel.visible = _right_open
 	_right_toggle.text = "▶" if _right_open else "◀"
 	_left_toggle.text = "◀" if _left_open else "▶"
 	_place_estimate_box()                        # 左栏一开合，形势面板立刻跟着让位（不压在侧栏上）
@@ -2205,21 +2368,28 @@ func _refresh_tts_route() -> void:
 	if _tts_route != null:
 		_tts_route.text = "实际朗读：" + cfg.tts_route_label()
 
+## 「语音朗读」开关：同步客户端播放器与后端 `tts_enabled`（热切换零合成），关闭时停播，最后写盘并刷新提示。
 func _on_tts_enabled(v: bool) -> void:
 	cfg.tts_enabled = v
 	if tts != null:
 		tts.enabled = v
 		if not v:
 			tts.stop()
-	_tts_status.text = ("已开启朗读 · " + cfg.tts_route_label()) if v else "未开启朗读"
+	if agent != null:
+		agent.tts_enabled = v       # 后端零合成 / 不发 speech：热切换立即生效
+	if _tts_status != null:
+		_tts_status.text = ("已开启朗读 · " + cfg.tts_route_label()) if v else "未开启朗读（静音）"
 	_refresh_tts_route()
 	cfg.save()
 
+## 切换朗读方式（系统 / 本地 / 云端 / 阿里云）：值未变直接返回，否则同步后端与播放器、重填音色候选并写盘。
 func _on_tts_mode(i: int) -> void:
 	var m: String = ["system", "local", "openai", "aliyun"][clampi(i, 0, 3)]
 	if m == cfg.tts_mode:
 		return                       # 程序化赋值也可能触发该信号：值没变就不写配置
 	cfg.tts_mode = m
+	if agent != null:
+		agent.tts_mode = m           # 后端按新模式合成（热切换，不重启）
 	if tts != null:
 		tts.mode = m                 # 本地镜像：只影响「导演层犹豫节拍」的快慢估计
 		# 本地模式按本地音色估引擎快慢；云端 / 系统 / 阿里云沿用云端音色
@@ -2232,6 +2402,7 @@ func _on_tts_mode(i: int) -> void:
 		_tts_aliyun_box.visible = m == "aliyun"
 	_refresh_tts_route()
 
+## 保存语音地址 / 模型 / 音色与阿里云参数：只在确实改动时写 config.json，并提示需重启后端生效。
 func _apply_tts_fields() -> void:
 	var url := _tts_url_edit.text.strip_edges()
 	var model := _tts_model_edit.text.strip_edges()
@@ -2305,6 +2476,7 @@ func _fill_local_voice_items() -> void:
 static func _is_removed_voice(v: String) -> bool:
 	return v in AzureConfig.LEGACY_TTS_VOICES
 
+## 音色下拉选择：本地模式转 `_apply_local_voice`，否则写 `tts_voice`、同步播放器并立即写盘。
 func _on_voice_selected(i: int) -> void:
 	var vid := str(_tts_voice_opt.get_item_metadata(i))
 	if vid == "":
@@ -2377,6 +2549,7 @@ const ACC_STATUS_NAMES := {
 	"sfx": "音效",
 	"ownership": "领地热力图",
 	"adaptive": "自适应难度",
+	"cross": "另一位助手近况",
 }
 
 ## 关系称呼名（⚙ 抽屉）：失焦 / 回车时写盘并推给后端；留空=仍叫 prompt_user_name。
@@ -2393,6 +2566,8 @@ func _on_persona_address_changed(text: String) -> void:
 ## 右侧栏语音开关：立即存盘并即时生效（都不需要重启任何服务）
 func _on_acc_toggled(on: bool, which: String) -> void:
 	match which:
+		"tts":
+			_on_tts_enabled(on)
 		"sync":
 			cfg.tts_sync_speak = on
 		"batch":
@@ -2446,6 +2621,10 @@ func _on_acc_toggled(on: bool, which: String) -> void:
 			cfg.persona_relationship_enabled = on
 			if agent != null:
 				agent.set_persona_relationship(on, cfg.persona_address_name)
+		"cross":
+			cfg.cross_assistant_enabled = on
+			if agent != null:
+				agent.cross_assistant_enabled = on
 	cfg.save()
 	if ACC_STATUS_NAMES.has(which):
 		_set_status("%s 已%s（立即生效）" % [ACC_STATUS_NAMES[which], "开启" if on else "关闭"])
@@ -2455,6 +2634,7 @@ func _on_acc_toggled(on: bool, which: String) -> void:
 	_tts_status.text = "%s：%s%s" % [nm, "开" if on else "关", scope]
 	_set_status("语音：%s已%s" % [nm, "开启" if on else "关闭"])
 
+## 语速滑块：立即写入配置与播放器，`persist` 为真（松手）时才保存到磁盘。
 func _on_tts_speed(v: float, persist: bool) -> void:
 	cfg.tts_speed = v
 	if tts != null:
@@ -2471,6 +2651,16 @@ func _on_sfx_volume(v: float, persist: bool) -> void:
 		cfg.save()
 		_set_status("音效音量：%d%%" % int(round(cfg.sfx_volume * 100.0)))
 
+## 人物自发光（v5.0.2）：拖动即时改 VRM 材质 emission；松手才写 config。
+func _on_avatar_glow(v: float, persist: bool) -> void:
+	cfg.avatar_glow = clampf(v, 0.0, 1.0)
+	if avatar != null and avatar.has_method("set_glow"):
+		avatar.set_glow(cfg.avatar_glow)
+	if persist:
+		cfg.save()
+		_set_status("人物自发光：%d%%" % int(round(cfg.avatar_glow * 100.0)))
+
+## 音调滑块：立即写入配置与播放器，松手时保存。
 func _on_tts_pitch(v: float, persist: bool) -> void:
 	cfg.tts_pitch = v
 	if tts != null:
@@ -2478,6 +2668,7 @@ func _on_tts_pitch(v: float, persist: bool) -> void:
 	if persist:
 		cfg.save()
 
+## 语音音量滑块：立即写入配置与播放器，松手时保存。
 func _on_tts_volume(v: float, persist: bool) -> void:
 	cfg.tts_volume = v
 	if tts != null:
@@ -2485,6 +2676,7 @@ func _on_tts_volume(v: float, persist: bool) -> void:
 	if persist:
 		cfg.save()
 
+## 建一个横向撑满的按钮、接上回调并挂到 `parent`，返回该按钮。
 func _button(parent: Node, text: String, cb: Callable) -> Button:
 	var b := Button.new()
 	b.text = text
@@ -2493,6 +2685,8 @@ func _button(parent: Node, text: String, cb: Callable) -> Button:
 	parent.add_child(b)
 	return b
 
+## 消息统一入口：桌宠形态转 `_pet_add_msg`；正式界面先剥 `[[tone]]` / `{行为}`、按最近窗口防复读，
+## 再登记语音配对并压入投递队列（玩家 / 系统消息会把积压快进）。
 func _add_msg(kind: String, text: String) -> void:
 	if kind == AI_SCHEDULE:
 		# v4.2.7：日程补充只是**数据刷新信号**（后端已落库），围棋聊天里不再插播模板确认；
@@ -2608,7 +2802,7 @@ func _add_stream_bubble() -> void:
 	inner.add_theme_constant_override("separation", 2)
 	bubble.add_child(inner)
 	var who := Label.new()
-	who.text = "Azure"
+	who.text = _assistant_name
 	who.add_theme_font_size_override("font_size", 11)
 	who.add_theme_color_override("font_color", GufengTheme.CINNABAR)
 	inner.add_child(who)
@@ -2631,6 +2825,9 @@ static func _strip_tone(text: String) -> Array:
 	if m != null:
 		tone = m.get_string(1).to_lower()
 	var clean := _tone_re.sub(text, "", true).strip_edges()
+	if _meta_re.get_pattern() == "":
+		_meta_re.compile("\\[\\[[^\\[\\]]*\\]\\]")
+	clean = _meta_re.sub(clean, "", true).strip_edges()   # 情绪标记不能漏进气泡
 	if not ["sigh", "cheer", "proud"].has(tone):
 		tone = ""
 	return [tone, clean]
@@ -2705,7 +2902,11 @@ func _director_hesitation(kind: String, waiting_behind: int, seq: int) -> float:
 ## `rec` 是这条台词在 `_add_msg` 里登记的语音配对记录（{} = 这条不由后端朗读/语音关着）
 func _deliver_msg(kind: String, text: String, tone: String, rec: Dictionary) -> void:
 	var is_ai := kind.begins_with("ai")
-	var reveal := kind == "ai_move"          # 这条是「Azure 落子宣告」：轮到她这段语音时再落子
+	var reveal := kind == "ai_move"          # 这条是「Azure 落子宣告」
+	if reveal:
+		# v5.0.2：后端已经先把她的子提交进权威棋谱并推了 state；这里立刻补一次 reveal（旧后端
+		# 幂等）并让文字立即显示。TTS 合成慢 / 语音失败 / 语音关闭都不再挡住棋盘进度。
+		_reveal_move()
 	if is_ai:
 		# 只记「上一句」的语义，真正插语气词在下一个思考节点（`_show_thinking`）做
 		_last_ai_tone = tone
@@ -2731,7 +2932,8 @@ func _deliver_msg(kind: String, text: String, tone: String, rec: Dictionary) -> 
 			# 「同步说话」只在**这条要揭示棋子**或**前面还有没显示的台词**时让文字等语音——
 			# 见 `should_wait_voice`：点评 / 聊天 / 闲置搭话 / 非法手提示一律当场显示（后端先发
 			# `message` 再合成，等她这一轮还是上一轮结束都不该扣着文字）。
-			var wait_voice: bool = pairing.should_wait_voice(cfg.tts_sync_speak, _pair_facts(), reveal)
+			# v5.0.2：落子宣告不再等语音——棋盘与气泡先出现，语音随后按配对播。
+			var wait_voice: bool = false if reveal else pairing.should_wait_voice(cfg.tts_sync_speak, _pair_facts(), false)
 			pairing.arm(rec, wait_voice)
 			if not wait_voice or pairing.played(rec):
 				pairing.display(rec)         # 文字立即显示 / 语音先到先播过了：这一刻就把文字补上
@@ -2776,6 +2978,7 @@ func _release_batch(force_show: bool) -> void:
 		return
 	_flush_pending_ai()                 # 已经在响了 / 需要保序：先显示文字
 
+## 真正落一个气泡：更新全局形势卡、播放行为动作、收口流式 / 思考占位，再按 kind 选气泡样式并起打字节奏。
 func _add_msg_now(kind: String, text: String) -> void:
 	if _chat_box == null:
 		return                                    # 转场期间 UI 还没建好：不往空面板里塞气泡
@@ -2833,7 +3036,7 @@ func _add_msg_now(kind: String, text: String) -> void:
 	if kind == "ai":
 		var who := Label.new()
 		who.name = "ChatWho"
-		who.text = "Azure"
+		who.text = _assistant_name
 		who.add_theme_font_size_override("font_size", 11)
 		who.add_theme_color_override("font_color", GufengTheme.CINNABAR)
 		inner.add_child(who)
@@ -2864,6 +3067,7 @@ func _start_typing(lbl: Label, text: String) -> void:
 		return
 	_begin_typing(lbl, text)
 
+## 开始一条气泡的逐字显示：按字数算总时长并折算字速，清空文本等 `_tick_typing` 推进。
 func _begin_typing(lbl: Label, text: String) -> void:
 	_typing_label = lbl
 	_typing_full = text
@@ -2922,6 +3126,9 @@ func _flush_pending_ai() -> void:
 
 ## 思考短句池：只在第一次显示占位时读一次；文件缺失 ⇒ 空表，走固定占位回退。
 func _ensure_thinking_lines() -> void:
+	# 短句池是 Azure 的口吻（“唔 / 呢”）；Bordeaux 用自己的人设，不轮播这份池子。
+	if cfg != null and cfg.assistant_id != "azure":
+		return
 	if not _think_lines.is_empty():
 		return
 	var f := FileAccess.open("res://data/thinking_lines.json", FileAccess.READ)
@@ -2951,13 +3158,20 @@ func _thinking_pool() -> PackedInt32Array:
 			pool.append(i)
 	return pool
 
+## 从当前心情 / 局面对应的短句池里抽一句（避开上一句），返回下标；无可用句时返回 -1。
 func _pick_thinking_index() -> int:
 	var idx := pick_thinking_index(_thinking_pool(), _think_prev, randf())
 	if idx >= 0:
 		_think_prev = idx
 	return idx
 
-## 显示「Azure 思考中……」占位气泡（等第一条真实 Azure 文字到来时原地替换）
+## 思考占位文案：Azure 保持旧字；Bordeaux 用自己的名字。
+func _thinking_fallback() -> String:
+	if cfg != null and cfg.assistant_thinking != "":
+		return cfg.assistant_thinking.trim_suffix("…")
+	return THINKING_FALLBACK
+
+## 显示「思考中……」占位气泡（等第一条真实文字到来时原地替换）
 func _show_thinking() -> void:
 	if _thinking_label != null or _chat_box == null:
 		return
@@ -2970,7 +3184,7 @@ func _show_thinking() -> void:
 	inner.add_theme_constant_override("separation", 2)
 	bubble.add_child(inner)
 	var who := Label.new()
-	who.text = "Azure"
+	who.text = _assistant_name
 	who.add_theme_font_size_override("font_size", 11)
 	who.add_theme_color_override("font_color", GufengTheme.CINNABAR)
 	inner.add_child(who)
@@ -2978,7 +3192,7 @@ func _show_thinking() -> void:
 	_ensure_thinking_lines()
 	_think_dynamic = not _think_lines.is_empty()
 	var think_idx := _pick_thinking_index() if _think_dynamic else -1
-	lbl.text = _think_lines[think_idx] if think_idx >= 0 else THINKING_FALLBACK
+	lbl.text = _think_lines[think_idx] if think_idx >= 0 else _thinking_fallback()
 	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lbl.custom_minimum_size = Vector2(292, 0)
 	lbl.add_theme_color_override("font_color", GufengTheme.INK)
@@ -2992,6 +3206,7 @@ func _show_thinking() -> void:
 	_filler_nodes += 1
 	_maybe_semantic_filler()
 
+## 移除「思考中」占位气泡并清空相关引用。
 func _clear_thinking() -> void:
 	if _thinking_row != null and is_instance_valid(_thinking_row):
 		_thinking_row.queue_free()
@@ -3015,7 +3230,7 @@ func _update_thinking(now: int) -> void:
 	if now - _think_last_ms >= 450:
 		_think_last_ms = now
 		_think_dots = _think_dots % 3 + 1
-		_thinking_label.text = THINKING_FALLBACK + "…".repeat(_think_dots)
+		_thinking_label.text = _thinking_fallback() + "…".repeat(_think_dots)
 
 ## 占位气泡只在「还等着、也没在说话」时清掉，避免把马上要被替换的占位提前删掉
 func _clear_thinking_if_idle() -> void:
@@ -3126,6 +3341,7 @@ func _reveal_move() -> void:
 	if agent != null:
 		agent.reveal_move()
 
+## 等一帧布局后滚到聊天底部；玩家已翻上去时不强制跟随，改为显示「有新消息」提示。
 func _scroll_to_bottom(force := false) -> void:
 	await get_tree().process_frame
 	if _chat_scroll == null:
@@ -3147,10 +3363,12 @@ func _on_chat_scrolled(_v: float) -> void:
 	if _chat_follow and _btn_new_msg != null:
 		_btn_new_msg.visible = false
 
+## 聊天字号下拉：三档 13 / 15 / 17px，改完立即重刷已有气泡。
 func _on_chat_font_selected(i: int) -> void:
 	_chat_font_px = [13, 15, 17][clampi(i, 0, 2)]
 	_apply_chat_style()
 
+## 聊天行距下拉：三档 2 / 6 / 10px，改完立即重刷已有气泡。
 func _on_chat_gap_selected(i: int) -> void:
 	_chat_line_px = [2, 6, 10][clampi(i, 0, 2)]
 	_apply_chat_style()
@@ -3169,6 +3387,7 @@ func _apply_chat_style() -> void:
 					if lbl != null:
 						lbl.add_theme_font_size_override("font_size", _chat_font_px)
 
+## 重建俗手回档按钮：空列表显示「暂无俗手记录」，否则每个亏损手一个可点击回档按钮，最后按当前模式刷新锁态。
 func _render_bad_moves(list: Array) -> void:
 	for c in _bad_box.get_children():
 		c.queue_free()
@@ -3198,6 +3417,7 @@ func _render_bad_moves(list: Array) -> void:
 	# 复盘期间重建出来的按钮**必须是灰的**（I1）：每次 `state` 事件（含复盘翻页的只读快照）都会走到这里
 	_refresh_lock()
 
+## 写底部状态栏：`bad` 为真用朱砂色（错误），否则用次级墨色；UI 未建时不动作。
 func _set_status(text: String, bad := false) -> void:
 	if _lbl_status == null:
 		return                                    # 桌宠阶段 / 正式 UI 还没建：状态栏不存在
@@ -3210,8 +3430,8 @@ func _set_status(text: String, bad := false) -> void:
 func _ask_note(title_text: String, on_ok: Callable) -> void:
 	var back := ColorRect.new()
 	back.name = "ModalVeil"                       # 供 `_modal_open()` 识别（Esc 不抢键盘）
-	back.color = Color(0.09, 0.08, 0.06, 0.45)
-	back.set_anchors_preset(Control.PRESET_FULL_RECT)
+	back.color = Color(0.09, 0.08, 0.06, 0.35)
+	back.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	back.mouse_filter = Control.MOUSE_FILTER_STOP
 	_ui_root.add_child(back)
 
@@ -3271,6 +3491,9 @@ const TITLE_FADE_IN := 0.45
 func _build_title_screen() -> void:
 	title_screen = TitleScreen.new()
 	title_screen.theme = _ui_root.theme          # 与棋盘同一套深色 / 无衬线主题
+	title_screen.assistant_name = _assistant_name
+	title_screen.assistant_tagline = cfg.assistant_tagline
+	title_screen.assistant_mark = cfg.assistant_mark
 	title_screen.primary_pressed.connect(_on_title_primary)
 	title_screen.settings_pressed.connect(_on_title_settings)
 	title_screen.library_pressed.connect(_on_title_library)
@@ -3329,6 +3552,7 @@ func _open_title_screen(animated := false) -> void:
 	title_screen.set_alpha(0.0)
 	_play_exit_to_menu()
 
+## 收起主界面封面：解锁棋盘、恢复化身与锁态、带回形势卡，并刷新玩家操作时钟（回菜单不算闲置）。
 func _close_title_screen() -> void:
 	if not _title_open:
 		return
@@ -3461,6 +3685,7 @@ func _start_launch_game() -> void:
 		return
 	_begin_new_game_on_entry()
 
+## 补发「进对局就新开一局」：等后端空闲后静默 `reset_game()`；请求没发出去则记下重试时刻留到 `_process`。
 func _try_restart_backend() -> void:
 	if not _restart_when_idle or agent == null:
 		return
@@ -3485,6 +3710,10 @@ func _reset_game_view() -> void:
 	_release_move_pending()
 	_last_move_count = 0
 	_last_stone_count = 0
+	_last_turn_color = ""
+	_last_turn_gtp = ""
+	if _lbl_turn != null:
+		_lbl_turn.text = turn_status_text(0, "", "", false)
 	_last_move_seq = []
 	_last_wr = 0.5
 	_last_score = 0.0
@@ -3528,6 +3757,7 @@ func _on_title_settings() -> void:
 ## 只在主界面打开：全屏模态纸签。网络 / 文件选择都在这里，`GameLibrary` 只做列表与本地回放；
 ## 打开期间封面仍在（棋盘锁着），不会误落子。所有读 / 导入 / 导出 / 删除都不碰当前对局。
 
+## 主界面「棋谱库」：必要时先过设置面板与装配后端，再建 `GameLibrary` 模态并接好刷新 / 导入 / 导出 / 删除 / 复盘信号。
 func _on_title_library() -> void:
 	if _transition or _setup_showing:
 		return
@@ -3548,6 +3778,7 @@ func _on_title_library() -> void:
 		_set_status("后端未连接：棋谱库需要后端", true)
 		return
 	game_library = GameLibrary.new()
+	game_library.assistant_name = _assistant_name
 	game_library.closed.connect(func(): game_library = null)
 	game_library.refresh_requested.connect(_games_refresh)
 	game_library.import_requested.connect(_games_import)
@@ -3595,6 +3826,7 @@ func _games_refresh(select_id := 0) -> void:
 			if target > 0:
 				_games_open(target))
 
+## 打开第 N 盘棋谱：带请求序号防旧回包覆盖，成功后载入详情并再取一次「她的回忆」文案。
 func _games_open(game_id: int) -> void:
 	if game_library == null or agent == null or game_id <= 0:
 		return
@@ -3625,6 +3857,7 @@ func _games_open(game_id: int) -> void:
 					var d2 := _json_dict(body2)
 					game_library.set_remark(str(d2.get("text", "")))))
 
+## 导入 SGF：弹系统文件选择框，读文本后 POST `/api/games/import`，成功刷新列表并选中新棋谱。
 func _games_import() -> void:
 	if game_library == null or agent == null:
 		return
@@ -3663,6 +3896,7 @@ func _games_import() -> void:
 	add_child(fd)
 	fd.popup_centered_ratio(0.65)
 
+## 导出 SGF：从后端取该盘文本，成功后弹保存对话框。
 func _games_export(game_id: int) -> void:
 	if game_library == null or agent == null or game_id <= 0:
 		return
@@ -3676,6 +3910,7 @@ func _games_export(game_id: int) -> void:
 				return
 			_save_sgf_dialog(game_id, body.get_string_from_utf8()))
 
+## 弹保存对话框把 SGF 文本写盘（缺 `.sgf` 后缀自动补），结果写回棋谱库状态行。
 func _save_sgf_dialog(game_id: int, text: String) -> void:
 	var fd := FileDialog.new()
 	fd.title = "导出 SGF 棋谱"
@@ -3701,6 +3936,7 @@ func _save_sgf_dialog(game_id: int, text: String) -> void:
 	add_child(fd)
 	fd.popup_centered_ratio(0.65)
 
+## 删除第 N 盘棋谱：DELETE `/api/games/{id}`，成功后刷新列表。
 func _games_delete(game_id: int) -> void:
 	if game_library == null or agent == null or game_id <= 0:
 		return
@@ -3719,6 +3955,8 @@ func _games_delete(game_id: int) -> void:
 ## 棋子始终由 `GameReplay` 在本地铺（不经过 WS state），因此**不会碰当前对局**；
 ## 退出时拉一次 `/api/state` 把棋盘恢复成原来的局面。
 
+## 棋谱库「全盘 AI 复盘」：校验有落子后重置分段 / 进度状态，收封面进对局、保存当前盘面与领地图，
+## 再铺第一段棋盘并请求解说；`_fr_token` 让退出后的旧回调全部作废。
 func _on_game_review(record: Dictionary) -> void:
 	if _fr_active or _transition or agent == null:
 		return
@@ -3765,6 +4003,7 @@ func _on_game_review(record: Dictionary) -> void:
 	_set_status("全盘复盘：共 %d 段，准备第 1 段…" % _fr_segments.size())
 	_fr_next_segment(token)
 
+## 从复盘棋谱的 moves 里取 GTP 手顺数组（脏项跳过），用于棋盘悬停显示手数。
 func _fr_move_seq() -> Array:
 	var out: Array = []
 	var moves = _fr_record.get("moves", [])
@@ -3775,15 +4014,18 @@ func _fr_move_seq() -> Array:
 			out.append(str((m as Array)[1]))
 	return out
 
+## 复盘棋谱的总手数；`moves` 不是数组时返回 0。
 func _fr_total_moves() -> int:
 	var moves = _fr_record.get("moves", [])
 	return (moves as Array).size() if typeof(moves) == TYPE_ARRAY else 0
 
+## 按 `_fr_step` 用 `GameReplay.stones_at` 在本地铺出复盘盘面。
 func _apply_full_review_board() -> void:
 	if board == null:
 		return
 	board.set_stones(GameReplay.stones_at(_fr_record.get("moves", []), _fr_step))
 
+## 全盘复盘手动前后翻手：夹取在 0..总手数并刷新棋盘与状态行。
 func _fr_step_by(delta: int) -> void:
 	if not _fr_active:
 		return
@@ -3791,6 +4033,7 @@ func _fr_step_by(delta: int) -> void:
 	_apply_full_review_board()
 	_set_status("全盘复盘 · 手动回看第 %d / %d 手" % [_fr_step, _fr_total_moves()])
 
+## 全盘复盘的暂停 / 继续按钮：翻转 `_fr_paused` 并改按钮文案；继续且无在途请求时接着请求下一段。
 func _on_fr_toggle() -> void:
 	if not _fr_active:
 		return
@@ -3884,6 +4127,7 @@ func _fr_wait_then_next(token: int) -> void:
 		return
 	_fr_next_segment(token)
 
+## 所有分段都看完：按钮改成「完成」并禁用，状态栏提示退出方式。
 func _fr_finish() -> void:
 	if not _fr_active:
 		return
@@ -4111,20 +4355,25 @@ func _build_setup_panel(primary_text := "开始对局",
 	_setup_showing = true
 	var back := ColorRect.new()
 	back.name = "ModalVeil"                       # 供 `_modal_open()` 识别（Esc 不抢键盘）
-	back.color = Color(0.09, 0.08, 0.06, 0.55)
-	back.set_anchors_preset(Control.PRESET_FULL_RECT)
+	back.color = Color(0.09, 0.08, 0.06, 0.35)
+	back.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	back.mouse_filter = Control.MOUSE_FILTER_STOP
 	_ui_root.add_child(back)
 
+	# 面板宽高都按当前视口收缩：窗口被拉窄 / 拉矮时不再把输入框和按钮裁到屏幕外。
+	var vp := get_viewport().get_visible_rect().size
+	var bw := clampf(vp.x - 48.0, 320.0, 560.0)
+	var shift_y := clampf(vp.y * 0.032, 10.0, 26.0)   # 面板整体略微下移（约 3% 屏高）
+	var initial_h := clampf(vp.y - 56.0, 240.0, 640.0)
 	var box := PanelContainer.new()
 	box.anchor_left = 0.5
 	box.anchor_right = 0.5
 	box.anchor_top = 0.5
 	box.anchor_bottom = 0.5
-	box.offset_left = -280
-	box.offset_right = 280
-	box.offset_top = -290
-	box.offset_bottom = 290
+	box.offset_left = -bw * 0.5
+	box.offset_right = bw * 0.5
+	box.offset_top = -initial_h * 0.5
+	box.offset_bottom = initial_h * 0.5
 	box.add_theme_stylebox_override("panel", GufengTheme.panel(16))
 	back.add_child(box)
 
@@ -4188,8 +4437,21 @@ func _build_setup_panel(primary_text := "开始对局",
 		if str(theme_opt.get_item_metadata(i)) == cfg.ui_theme:
 			theme_opt.select(i)
 			break
-	theme_opt.tooltip_text = "四套主题只换 UI 皮肤：暖白 / 宣纸 / 雾蓝 / 深色。设置面板本身不会即时换皮，重启游戏后应用。"
+	theme_opt.tooltip_text = "五套主题只换 UI 皮肤：瓷白 / 暖杏 / 宣纸 / 夜航 / 香槟。设置面板本身不会即时换皮，重启游戏后应用。"
 	vb.add_child(theme_opt)
+
+	# 人物自发光（v5.0.2）：只叠在 VRM 材质 emission 上，不改棋盘 / UI；拖动即时预览，松手写盘。
+	vb.add_child(_field_label("人物自发光（VRM 材质）"))
+	var glow_slider := HSlider.new()
+	glow_slider.min_value = 0.0
+	glow_slider.max_value = 1.0
+	glow_slider.step = 0.05
+	glow_slider.value = cfg.avatar_glow
+	glow_slider.custom_minimum_size = Vector2(0, 18)
+	glow_slider.tooltip_text = "0 = 关闭；数值越高，角色材质越亮。只影响 3D 人物，不影响 UI 与棋盘。"
+	glow_slider.value_changed.connect(func(v): _on_avatar_glow(v, false))
+	glow_slider.drag_ended.connect(func(_c): _on_avatar_glow(glow_slider.value, true))
+	vb.add_child(glow_slider)
 
 	vb.add_child(_field_label("思考模式（只影响 Qwen3 这类思考型模型）"))
 	var think_opt := OptionButton.new()
@@ -4244,10 +4506,15 @@ func _build_setup_panel(primary_text := "开始对局",
 	vlm_body.add_child(chk_vlm)
 	var le_vlm_url := _setup_field(vlm_body, "服务地址（留空=本机自动拉起）", cfg.vlm_base_url,
 		"填了就走这个外部/自管 OpenAI 兼容 VLM 服务；留空则由游戏在本机端口拉起 llama-server")
+	var le_vlm_key := _setup_field(vlm_body, "API Key（云端 VLM 才需要）", cfg.vlm_api_key,
+		"云端 VLM 的 Key；也可用环境变量 AZURE_VLM_API_KEY，留空=不发送 Authorization")
+	le_vlm_key.secret = true
+	var le_vlm_model := _setup_field(vlm_body, "API 模型 id（云端 VLM 才需要）", cfg.vlm_api_model,
+		"云端视觉模型名，如 qwen-vl-max / gpt-4o-mini；本机 llama-server 留空即可")
 	var le_vlm_port := _setup_field(vlm_body, "本机服务端口", str(cfg.vlm_port),
 		"留空服务地址时，游戏在 127.0.0.1 的这个端口自动拉起 VLM 服务；默认 8090")
 	var vlm_hint := Label.new()
-	vlm_hint.text = "只在游戏窗口失去焦点、且你约 12 秒没操作时触发；截图、OCR 与画面描述都留在本机，不联网。看到密码、聊天、支付、账号等私密内容时不会提，只当你在忙。"
+	vlm_hint.text = "只在游戏窗口失去焦点、且你约 12 秒没操作时触发；本机模式下截图、OCR 与画面描述都留在本机，不联网；填了云端 VLM 地址时截图会上传到该接口。看到密码、聊天、支付、账号等私密内容时不会提，只当你在忙。"
 	vlm_hint.add_theme_font_size_override("font_size", 11)
 	vlm_hint.add_theme_color_override("font_color", GufengTheme.INK_SOFT)
 	vlm_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -4272,7 +4539,7 @@ func _build_setup_panel(primary_text := "开始对局",
 	# 「本地全套」：把本机服务地址与本机音色一次填好（不碰 API Key / 云端音色）。
 	var rec := Button.new()
 	rec.text = "本地全套"
-	rec.tooltip_text = "填入本机 LLM 8080 / TTS 9880 / 后端 8000 与 Azure 克隆音色；不清空 API Key 与 config 里已有的 KataGo 地址"
+	rec.tooltip_text = "填入本机 LLM 8080 / TTS 9880 / 后端 8000 与当前助手的默认本地音色；不清空 API Key 与 config 里已有的 KataGo 地址"
 	GufengTheme.apply_button(rec)
 	rec.pressed.connect(func():
 		cfg.backend_url = "http://127.0.0.1:8000"
@@ -4280,7 +4547,7 @@ func _build_setup_panel(primary_text := "开始对局",
 		cfg.tts_enabled = true
 		cfg.tts_mode = "local"
 		cfg.tts_local_base_url = "http://127.0.0.1:9880/v1"
-		cfg.tts_local_voice = "azure"
+		cfg.tts_local_voice = str(AssistantProfiles.profile(cfg.assistant_id)["tts_local_voice"])
 		cfg.auto_start_services = true
 		le_llm_url.text = cfg.llm_base_url
 		le_tts_url.text = ""
@@ -4288,7 +4555,8 @@ func _build_setup_panel(primary_text := "开始对局",
 		_fill_voice_items()                       # 左侧栏音色下拉同步成本地列表（Azure 克隆）
 		_refresh_tts_route()
 		cfg.save()
-		_set_status("已填入并保存本地全套：LLM 8080 / TTS 9880 / 后端 8000 + Azure 克隆（KataGo 沿用 config）"))
+		_set_status("已填入并保存本地全套：LLM 8080 / TTS 9880 / 后端 8000 + %s 音色（KataGo 沿用 config）"
+			% cfg.tts_local_voice))
 	hb.add_child(rec)
 	var start := Button.new()
 	start.text = primary_text
@@ -4300,14 +4568,16 @@ func _build_setup_panel(primary_text := "开始对局",
 		_setup_done = true                    # 本次运行已经配过：开局不再弹第二遍
 		_apply_setup(think_opt, le_llm_url, le_llm_model, le_llm_key,
 			le_tts_url, le_tts_voice, le_tts_key, le_tts_voice_id,
-			chk_vlm, le_vlm_url, le_vlm_port, theme_opt)
+			chk_vlm, le_vlm_url, le_vlm_key, le_vlm_model, le_vlm_port, theme_opt)
 		back.queue_free()
 		setup_confirmed.emit())
 	start.grab_focus()
-	# 高度随内容自适应（折叠时紧凑，展开分节后变高），并保持垂直居中；+64 是底部固定的动作区
+	# 高度随内容自适应（折叠时紧凑，展开分节后变高），并保持垂直居中；+64 是底部固定的动作区。
+	# 上限跟视口走，窗口矮于 640 时不会把底部按钮区顶出屏幕。
 	await get_tree().process_frame
-	var h := clampf(vb.get_combined_minimum_size().y + 24.0 + 64.0, 240.0, 640.0)
-	var shift_y := 26.0                         # 设置面板整体略微下移（约 3% 屏高）
+	# 居中锚点 + shift_y：扣掉上下各 8px 安全边距后，面板底边不会越出视口。
+	var max_h := maxf(240.0, minf(640.0, vp.y - 16.0 - shift_y * 2.0))
+	var h := clampf(vb.get_combined_minimum_size().y + 24.0 + 64.0, 240.0, max_h)
 	box.offset_top = -h * 0.5 + shift_y
 	box.offset_bottom = h * 0.5 + shift_y
 
@@ -4341,8 +4611,8 @@ func _setup_field(parent: Control, label_text: String, value: String, tip := "")
 ## **不改 `tts_mode`**：朗读方式是玩家在左侧栏选的，启动面板不该每次开局都把它悄悄改回去。
 func _apply_setup(think_opt: OptionButton, llm_url: LineEdit, llm_model: LineEdit, llm_key: LineEdit,
 		tts_url: LineEdit, tts_voice: LineEdit, tts_key: LineEdit, tts_voice_id: LineEdit,
-		vlm_on: CheckBox, vlm_url: LineEdit, vlm_port: LineEdit,
-		theme_opt: OptionButton) -> void:
+		vlm_on: CheckBox, vlm_url: LineEdit, vlm_key: LineEdit, vlm_api_model: LineEdit,
+		vlm_port: LineEdit, theme_opt: OptionButton) -> void:
 	cfg.llm_think_mode = clampi(think_opt.selected, 0, 2)
 	if theme_opt != null:
 		cfg.ui_theme = str(theme_opt.get_item_metadata(clampi(theme_opt.selected, 0, theme_opt.item_count - 1)))
@@ -4360,6 +4630,12 @@ func _apply_setup(think_opt: OptionButton, llm_url: LineEdit, llm_model: LineEdi
 		cfg.tts_aliyun_voice = tts_voice_id.text.strip_edges()
 	cfg.vlm_enabled = vlm_on.button_pressed
 	cfg.vlm_base_url = vlm_url.text.strip_edges()             # 地址可留空：空=本机自动拉起
+	cfg.vlm_api_key = vlm_key.text.strip_edges()              # Key 可以清空
+	cfg.vlm_api_model = vlm_api_model.text.strip_edges()
+	if cfg.vlm_base_url != "":
+		# 填了外部/云端 VLM 地址：不再尝试拉起本机 llama-server（API 版原则：不碰本地视觉模型）
+		cfg.vlm_auto_start = false
+		cfg.vlm_local_fallback = false
 	var vport := vlm_port.text.strip_edges()
 	if vport.is_valid_int():
 		cfg.vlm_port = clampi(vport.to_int(), 1024, 65535)
@@ -4409,12 +4685,12 @@ func _build_services() -> void:
 		_wire_common_agent()                      # 从桌宠进来：公共信号已接，补一次幂等接线
 	_wire_agent()                                 # 正式界面专属信号（state / info / joseki / tool ...）
 	_refresh_lock()                               # 装配完成：解开启动等待期对棋盘的冻结
-	_set_status("后端模式：编排与引擎在 %s（本地不启动 KataGo/LLM）" % cfg.backend_url)
+	_set_status("后端模式：编排与引擎在 %s（本地不启动 KataGo/LLM）" % cfg.effective_backend_url())
 
 ## 唯一的 NetClient 装配点：先接线再入树，避免漏掉连上瞬间的 hello。
 func _build_net_client() -> void:
 	agent = NetClientScript.new()
-	agent.base_url = cfg.backend_url
+	agent.base_url = cfg.effective_backend_url()
 	_wire_common_agent()                          # 先接线：add_child 会立刻发起 WS，别漏掉首帧 hello
 	add_child(agent)                              # _ready 里发起 WS 连接（连上先收 hello 同步棋盘与情绪）
 	agent.setup()                                 # 占位：引擎/LLM 由后端持有
@@ -4424,6 +4700,8 @@ func _build_net_client() -> void:
 func _apply_agent_settings() -> void:
 	if agent == null:
 		return
+	agent.tts_enabled = cfg.tts_enabled                 # v5.0.2：默认静音，后端零合成
+	agent.tts_mode = cfg.tts_mode
 	agent.set_tts_local_voice(cfg.tts_local_voice)  # 本地音色：后端内存立即对齐（不重启、不丢棋局）
 	agent.pet_chat_tts_prebuilt = cfg.pet_chat_tts_prebuilt  # v4.2.5：桌宠聊天只用预制音（与桌宠同一份配置）
 	agent.pet_chat_think_level = cfg.pet_chat_think_level  # v4.2.9：桌宠聊天思考档（无 / 低 / 中 / 强）
@@ -4437,6 +4715,7 @@ func _apply_agent_settings() -> void:
 	agent.set_digest(cfg.chat_digest_llm)
 	agent.set_profile(cfg.profile_enabled, cfg.time_aware_enabled)   # v3.9.0：画像 / 时间感知两个开关
 	agent.set_persona_all(cfg.persona_enabled, cfg.persona_relationship_enabled, cfg.persona_address_name)
+	agent.cross_assistant_enabled = cfg.cross_assistant_enabled       # v4.8.0：另一位助手的近况
 	agent.adaptive_difficulty = cfg.adaptive_difficulty              # v3.11.5：自适应难度（默认关）
 	agent.adaptive_difficulty_base = cfg.adaptive_difficulty_base
 
@@ -4451,10 +4730,12 @@ func _wire_common_agent() -> void:
 	_connect_once(agent.net_status, _on_net_status)
 	_start_mood_timer()
 
+## 幂等接线：信号尚未连接该回调时才连接，避免重复连接导致同一条消息处理多次。
 func _connect_once(sig: Signal, cb: Callable) -> void:
 	if not sig.is_connected(cb):
 		sig.connect(cb)
 
+## 起一个 2 秒心跳的 Timer 调 `tick_mood()`，让三维情绪向基线回落；只起一次。
 func _start_mood_timer() -> void:
 	if _mood_timer_started:
 		return
@@ -4482,6 +4763,7 @@ func _wire_agent() -> void:
 	_connect_once(agent.chat_queue_changed, _on_chat_queue_changed)
 	agent.sync_mood(true)                         # 初始「平静」立即生效（表情/音高一次对齐）
 
+## 后端聊天队列变化的信号处理：刷新右下角的排队提示。
 func _on_chat_queue_changed() -> void:
 	_refresh_chat_queue_hint()
 
@@ -4725,7 +5007,7 @@ func _on_head_patted() -> void:
 	if tts != null:
 		tts.play_filler("pat", true)
 	_bump_activity()
-	_set_status("你摸了摸 Azure 的头…")
+	_set_status("你摸了摸 %s 的头…" % _assistant_name)
 	_blush_seq += 1
 	var seq := _blush_seq
 	get_tree().create_timer(3.5).timeout.connect(func():
@@ -4733,6 +5015,8 @@ func _on_head_patted() -> void:
 			avatar.set_blush(false)
 			avatar.clear_expression())      # 脸红退去时一并收起摸头引发的笑，避免一直闭眼笑
 
+## `TTSClient` 状态文本：桌宠形态只把失败类提示显示成气泡，正式界面写到左栏与底部状态栏；
+## 语音出错时立刻把等待中的文字放出来。
 func _on_tts_status(text: String) -> void:
 	if _pet_active:
 		if _pet_ui != null and (text.contains("失败") or text.contains("无法")
@@ -4747,17 +5031,21 @@ func _on_tts_status(text: String) -> void:
 	if pairing.has_pending() and (text.contains("失败") or text.contains("无响应") or text.contains("无法")):
 		_flush_pending_ai()              # 语音出错：文字不能丢，立即显示
 
+## 进对局的开场：优先播预制欢迎语音并直接显示文字，否则标记纯文字后走正常投递；再补一句操作说明。
 func _greet() -> void:
 	if _fr_active:
 		return                               # 直接从主界面进全盘复盘：开场白不插进来
-	var greet := "嗯~ %s，来下棋吧...我会陪你的 (｡･ω･｡)" % cfg.prompt_user_name
-	if tts != null and tts.play_welcome(cfg.prompt_user_name):
+	var prof := AssistantProfiles.profile(cfg.assistant_id)
+	var greet := str(prof.get("go_greeting", "%s，我在这里。")) % cfg.prompt_user_name
+	if tts != null and tts.play_welcome(cfg.prompt_user_name, cfg.assistant_id):
 		_add_msg_now("ai", greet)             # 预制欢迎语音已经开口：文字直接显示，零等待
 	else:
 		pairing.mark_text_only()              # 本地问候没有后端语音（预制欢迎语音缺失时）：文字直接显示
 		_add_msg("ai", greet)
 	_add_msg("system", "你执黑先行。左键落子，右键拖拽可旋转棋盘视角；Home 回正视角，C 依次看四个角。")
 
+## 棋盘落子点击：后端未就绪时只提示；否则清点目 / 打断旧语音 / 播音效 / 打上「点下就锁」的本地闩，
+## 再把手交给 `net/NetClient.gd` 的 `player_move`。
 func _on_intersection_clicked(x: int, y: int) -> void:
 	# 选「等待 CosyVoice」时 `_ready` 会在装配 NetClient 之前一直等语音就绪；棋盘已经画好、
 	# 玩家这时点进来会打到 `agent`（Nil）。这里先挡住并说明原因，绝不把棋盘锁在半路。
@@ -4806,6 +5094,28 @@ func _on_move_rejected(st: Dictionary) -> void:
 	_set_status("这一手没走成：她还在应手，等她落子后再下。")
 	_refresh_lock()
 
+## 对局进度文案（纯函数）：让玩家一眼看出第几手、谁刚落子、接下来轮到谁。
+## busy=true 时只报「她正在思考」——避免把「等她落子」误读成界面卡住。
+static func turn_status_text(mc: int, last_color: String, last_gtp: String, busy: bool) -> String:
+	var count := maxi(0, mc)
+	if busy:
+		return "第 %d 手 · 她正在思考下一步…" % count
+	if count <= 0:
+		return "第 0 手 · 轮到你（黑）落子"
+	var is_white := str(last_color).to_lower() == "white"
+	var stone := ("白 %s" % last_gtp) if is_white else ("黑 %s" % last_gtp)
+	if str(last_gtp).strip_edges() == "":
+		stone = "白" if is_white else "黑"
+	var next := "轮到你（黑）落子" if is_white else "等她（白）落子"
+	return "第 %d 手 · 刚落 %s · %s" % [count, stone, next]
+
+## 按最近手数与 `busy` 重写「第 N 手 / 刚落谁 / 轮到谁」那行。
+func _refresh_turn_status(busy := false) -> void:
+	if _lbl_turn != null:
+		_lbl_turn.text = turn_status_text(_last_move_count, _last_turn_color, _last_turn_gtp, busy)
+
+## 权威盘面事件：桌宠 / 全盘复盘 / 等新局时忽略；否则撤本地闩、铺棋子与手顺、按提子或落子播音效、
+## 刷新手数 / 回合 / 俗手与锁态，并只在手数前进时让化身注视自己的落点。
 func _on_state_changed(p: Dictionary) -> void:
 	if _pet_active:
 		return                                    # 桌宠形态：隐藏棋盘不接实时 state（回对局时 fetch_state）
@@ -4835,7 +5145,13 @@ func _on_state_changed(p: Dictionary) -> void:
 		var stone := _last_stone(stones)
 		if not stone.is_empty() and str(stone["c"]) == "white":
 			board.look_at_board_point(board.stone_world(int(stone["x"]), int(stone["y"])), 2.0)
+	var last_stone := _last_stone(stones)
+	_last_turn_color = str(last_stone.get("c", "")) if not last_stone.is_empty() else ""
+	_last_turn_gtp = ""
+	if typeof(seq) == TYPE_ARRAY and not seq.is_empty():
+		_last_turn_gtp = str(seq[seq.size() - 1])
 	_last_move_count = mc
+	_refresh_turn_status(false)
 	if _estimate_move_count >= 0 and mc != _estimate_move_count:
 		_clear_estimate_marks()                        # 局面变了：只收棋盘方块，形势卡保留上次点目
 	if _reviewing:
@@ -4867,6 +5183,8 @@ static func _last_stone(stones: Array) -> Dictionary:
 			return s as Dictionary
 	return {}
 
+## 形势事件（黑方视角胜率 + 目差）：写入战报用的缓存并更新右栏与全局形势卡；
+## 手数不足 `INFO_MIN_MOVES` 时只显示「布局中 / 形势未定」。
 func _on_info_changed(wr: float, sc: float) -> void:
 	if _pet_active:
 		return
@@ -4874,6 +5192,20 @@ func _on_info_changed(wr: float, sc: float) -> void:
 	_last_score = sc
 	_last_azure_wr = 1.0 - clampf(wr, 0.0, 1.0)
 	_info_ready = true
+	if _last_move_count < INFO_MIN_MOVES:
+		# 布局阶段：数字照收（战报 / 后续可继续用），界面只说「形势未定」。
+		_lbl_wr.text = "黑胜率: 布局中"
+		_lbl_score.text = "目差: --"
+		if _lbl_score_hint != null:
+			_lbl_score_hint.text = "形势未定，离胜负还早"
+		if _card_wr_bar != null:
+			_card_wr_bar.value = 50.0
+			_card_wr_black.text = "黑 --"
+			_card_wr_white.text = "白 --"
+			_card_score.text = "布局中"
+			_card_score_hint.text = "形势未定"
+			_show_global_card()
+		return
 	_lbl_wr.text = "黑胜率: %.1f%%" % (wr * 100.0)
 	_lbl_score.text = score_line(sc)                       # 原始数字照旧保留
 	if _lbl_score_hint != null:
@@ -5029,7 +5361,10 @@ static func score_hint(score, winrate) -> String:
 	var p := score_phrase(score, winrate)
 	return "" if p == "--" else p
 
+## 后端回合忙闲事件：桌宠只切思考气泡；正式界面刷新回合行、撤本地闩、切化身思考表情，
+## 忙时显示「思考中」占位，闲时放出迟到文字 / 揭示落子并补发新局 reset。
 func _on_busy_changed(busy: bool) -> void:
+	_refresh_turn_status(busy)
 	if _pet_active:
 		if _pet_ui != null:
 			if busy:
@@ -5053,6 +5388,7 @@ func _on_busy_changed(busy: bool) -> void:
 	_refresh_lock()
 	_clear_thinking_if_idle()
 
+## 「允许虚着」勾选框：标记这条提示无语音，再把开关推给后端。
 func _on_allow_pass_toggled(pressed: bool) -> void:
 	pairing.mark_text_only()                 # 这条提示只有文字（后端同步方法，T20②）
 	agent.set_allow_pass(pressed)
@@ -5286,6 +5622,7 @@ static func looks_like_praise(text: String) -> bool:
 			return true
 	return false
 
+## 发送聊天：空输入忽略；后端队列满时保留原文只提示，否则清空输入框、记下玩家消息并让化身在被夸时避开视线。
 func _send_chat() -> void:
 	var t := _chat_input.text
 	if t.strip_edges() == "":
@@ -5371,6 +5708,7 @@ func _cancel_idle_speech() -> void:
 	_refresh_lock()
 	_clear_thinking_if_idle()
 
+## 「重来」：先弹确认框，确认后清空本地视图并让后端 `reset_game()`。
 func _ask_reset() -> void:
 	_ask_note("重新开始？当前棋局与俗手记录都会清空。", func(_note):
 		_allow_tts_fillers()
@@ -5378,8 +5716,9 @@ func _ask_reset() -> void:
 		_reset_game_view()                   # 棋盘 / 手数 / 胜率 / 目差 / 俗手 / 复盘入口一起清
 		agent.reset_game())
 
+## 「结束」：弹输入框收集总结备注，确认后标记对局结束、播终局音效、露出复盘入口并调 `summarize()`。
 func _ask_end() -> void:
-	_ask_note("对局总结：想对Azure说什么吗？（可留空直接确定）", func(note):
+	_ask_note("对局总结：想对%s说什么吗？（可留空直接确定）" % _assistant_name, func(note):
 		_allow_tts_fillers()
 		_game_ended = true                   # 「结束」流程走完：复盘入口出现（V19；不读 st.finished）
 		if sfx != null:
@@ -5433,6 +5772,7 @@ func _on_report_request() -> void:
 			var d := _json_dict(body) if ok else {}
 			_build_and_save_report(d))
 
+## 汇总战报数据（盘面 / 领地 / 形势 / 手顺 / 逐手注记与亏损手）画成 PNG 并落盘，再交给 `_finish_report` 收尾。
 func _build_and_save_report(d: Dictionary) -> void:
 	var move_no := _review_cur if _reviewing else _last_move_count
 	var total := _review_total if _reviewing else _last_move_count
@@ -5451,6 +5791,8 @@ func _build_and_save_report(d: Dictionary) -> void:
 		"losses": d.get("losses", []),
 		"date": Time.get_datetime_string_from_system().replace("T", " "),
 		"user": cfg.prompt_user_name,
+		"assistant": _assistant_name,
+		"assistant_mark": cfg.assistant_mark,
 	}
 	var vp := SubViewport.new()
 	vp.size = Vector2i(int(GameReport.REPORT_SIZE.x), int(GameReport.REPORT_SIZE.y))
@@ -5475,6 +5817,7 @@ func _build_and_save_report(d: Dictionary) -> void:
 	var err := img.save_png(rel)
 	_finish_report(err == OK, ProjectSettings.globalize_path(rel))
 
+## 战报生成收尾：恢复按钮可用，成功时把路径写进剪贴板并提示，失败提示无法写入。
 func _finish_report(ok: bool, path: String) -> void:
 	_report_busy = false
 	if _btn_report != null:
@@ -5637,7 +5980,7 @@ func _load_review_notes() -> void:
 			var d := _json_dict(body)
 			if d.is_empty():
 				return
-			var lines := review_note_lines(d.get("notes", []), d.get("losses", []))
+			var lines := review_note_lines(d.get("notes", []), d.get("losses", []), _assistant_name)
 			if lines.is_empty():
 				_add_msg("system", "复盘：这一局没有留下逐手存档")
 				return
@@ -5648,7 +5991,7 @@ func _load_review_notes() -> void:
 
 ## 逐手存档 / 亏损手账 → 聊天区的纯文本行（**只渲染后端字段，不评判**，V18）。
 ## 纯函数、不碰场景树，门卫可直接调（与 `joseki_points` 同一套做法：`preload("res://scripts/ui/Main.gd")`）。
-static func review_note_lines(notes, losses) -> Array[String]:
+static func review_note_lines(notes, losses, assistant_name := "Azure") -> Array[String]:
 	var out: Array[String] = []
 	if typeof(notes) == TYPE_ARRAY:
 		for n in notes:
@@ -5658,7 +6001,7 @@ static func review_note_lines(notes, losses) -> Array[String]:
 			var text := str(_strip_tone(str(d.get("text", "")))[1]).strip_edges()
 			if text == "":
 				continue                                # 空文本不算内容（后端不过滤，前端也不硬造）
-			var who := "你" if str(d.get("side", "")) == "E" else "Azure"
+			var who := "你" if str(d.get("side", "")) == "E" else assistant_name
 			var what := "用意" if str(d.get("kind", "")) == "aim" else "感想"
 			out.append("第%d手 · %s的%s：%s" % [int(d.get("move_no", 0)), who, what, text])
 	if typeof(losses) == TYPE_ARRAY:
@@ -5686,6 +6029,7 @@ func _input(event: InputEvent) -> void:
 	_menu_keys(event)                           # Esc：对局 ⇄ 主界面（弹窗开着时不抢）
 	_review_keys(event)
 
+## 记一次玩家真实操作：刷新活动时钟、取消在跑的窥屏，并把进行中的闲置状态复位。
 func _bump_activity() -> void:
 	_last_activity_ms = Time.get_ticks_msec()
 	_last_player_activity_ms = _last_activity_ms  # 只有真实玩家操作才推进这个时钟
@@ -5695,17 +6039,32 @@ func _bump_activity() -> void:
 		_set_idle_state(false)
 
 ## 闲置搭话的等待秒数（纯函数，门卫可测）：
+## - 白天按当前助手的主动发言习惯取值（``params`` = AssistantProfiles.proactive）；
 ## - 深夜 / 清晨整体放慢，别在困的时候还频繁搭话；
 ## - 对局中轮到玩家（黑）且游戏窗口在前台：至少 30 秒，给他长考的空间。
-static func idle_talk_delay(hour: int, player_turn: bool, first: bool, roll: float) -> float:
-	var base := IDLE_TALK_FIRST if first else lerpf(IDLE_TALK_MIN, IDLE_TALK_MAX,
-		clampf(0.5 if not is_finite(roll) else roll, 0.0, 1.0))
+## 不传 ``params`` 时与旧行为逐字一致（首句 18 秒、后续 45~80、深夜 ×1.5）。
+static func idle_talk_delay(hour: int, player_turn: bool, first: bool, roll: float,
+		params: Dictionary = {}) -> float:
+	var r := clampf(0.5 if not is_finite(roll) else roll, 0.0, 1.0)
+	var base: float
+	if first:
+		if params.is_empty():
+			base = IDLE_TALK_FIRST
+		else:
+			var lo := float(params.get("first_min", IDLE_TALK_FIRST))
+			var hi := maxf(lo, float(params.get("first_max", lo)))
+			base = lerpf(lo, hi, r)
+	else:
+		base = lerpf(float(params.get("min_sec", IDLE_TALK_MIN)),
+			float(params.get("max_sec", IDLE_TALK_MAX)), r)
+	var night_scale := float(params.get("night_scale", 1.5))
 	if hour >= 23 or hour < 6:
-		base *= 1.5
+		base *= night_scale
 	if player_turn:
 		base = maxf(base, 30.0)
 	return base
 
+## 取本机当前小时（0~23），用于深夜 / 清晨放慢闲置搭话。
 func _hour_now() -> int:
 	return int(Time.get_datetime_dict_from_system().get("hour", 12))
 
@@ -5713,6 +6072,8 @@ func _hour_now() -> int:
 func _player_turn_now() -> bool:
 	return _last_move_count > 0 and _last_move_count % 2 == 0 and DisplayServer.window_is_focused()
 
+## 每帧主循环：桌宠转 `_pet_tick`；正式界面维护闲置计时与主动搭话、续发排队聊天、补发新局 reset，
+## 并推进配对清理 / 思考占位 / 打字节奏 / 定式卡片避让。
 func _process(delta: float) -> void:
 	if _pet_active:
 		_pet_tick(delta)
@@ -5733,11 +6094,16 @@ func _process(delta: float) -> void:
 	if not _idle and now - _last_activity_ms >= int(IDLE_SEC * 1000.0):
 		_idle = true                                    # 长时间没操作：看向玩家、准备歪头
 		_set_idle_state(true)
-		_next_talk_ms = now + int(idle_talk_delay(_hour_now(), _player_turn_now(), true, 0.0) * 1000.0)
+		var proactive: Dictionary = {}
+		if cfg != null:
+			proactive = AssistantProfiles.proactive(cfg.assistant_id)
+		_next_talk_ms = now + int(idle_talk_delay(_hour_now(), _player_turn_now(), true, 0.0,
+			proactive) * 1000.0)
 	# 复盘期间绝不出声（V20/M3）：走神搭话本来该由后端门禁挡住，前端也不许发——不依赖 Task C。
 	if _idle and now >= _next_talk_ms and not _reviewing and not _title_open and not _fr_active \
 			and agent != null and not agent.busy:
-		_next_talk_ms = now + int(idle_talk_delay(_hour_now(), _player_turn_now(), false, randf()) * 1000.0)
+		_next_talk_ms = now + int(idle_talk_delay(_hour_now(), _player_turn_now(), false, randf(),
+			AssistantProfiles.proactive(cfg.assistant_id if cfg != null else "azure")) * 1000.0)
 		_idle_muted = false                             # 新的一轮搭话：先解除「玩家已回来」的作废标记
 		_request_idle_talk(now)
 	if _peek_busy:
@@ -5870,7 +6236,7 @@ func _peek_available() -> bool:
 	var dirs: Array[String] = [
 		_repo_root().path_join("peek"),
 		OS.get_executable_path().get_base_dir().path_join("peek"),
-		"D:/KataGo/peek",
+		"D:/CompassistantGo/peek",
 	]
 	for d in dirs:
 		var script := d.path_join("azure_peek.py")
@@ -5879,8 +6245,8 @@ func _peek_available() -> bool:
 		var pys: Array[String] = [
 			d.path_join(".venv/Scripts/pythonw.exe"),     # 无控制台：不会给窥屏 / VLM 弹出窗口
 			d.path_join(".venv/Scripts/python.exe"),
-			"D:/KataGo/peek/.venv/Scripts/pythonw.exe",   # 原开发机环境（RapidOCR 已装好）
-			"D:/KataGo/peek/.venv/Scripts/python.exe",
+			"D:/CompassistantGo/peek/.venv/Scripts/pythonw.exe",   # 原开发机环境（RapidOCR 已装好）
+			"D:/CompassistantGo/peek/.venv/Scripts/python.exe",
 			"E:/AI_Omni/Python/pythonw.exe",
 			"E:/AI_Omni/Python/python.exe",
 		]
@@ -5914,7 +6280,7 @@ func _ensure_vlm_url() -> String:
 		var dirs: Array[String] = [
 			_repo_root().path_join("peek"),
 			OS.get_executable_path().get_base_dir().path_join("peek"),
-			"D:/KataGo/peek",
+			"D:/CompassistantGo/peek",
 		]
 		for d in dirs:
 			var st := d.path_join("start_vlm_server.py")
@@ -5952,6 +6318,15 @@ func _start_peek(now: int) -> void:
 	var vlm_url := _ensure_vlm_url()             # 顺手确保 VLM 服务在跑（幂等）
 	if vlm_url != "":
 		pargs.append_array(["--vlm-url", vlm_url])
+		var vlm_key := cfg.vlm_key_effective()
+		if vlm_key != "":
+			pargs.append_array(["--vlm-key", vlm_key])
+		if cfg.vlm_api_model != "":
+			pargs.append_array(["--vlm-model", cfg.vlm_api_model])
+		if not cfg.vlm_local_fallback:
+			pargs.append("--no-local-fallback")
+	if cfg.ocr_mode != "local":
+		pargs.append_array(["--ocr-mode", cfg.ocr_mode])
 	var pid := OS.create_process(_peek_exe, pargs)
 	if pid <= 0:
 		_peek_busy = false
@@ -6014,6 +6389,7 @@ func _tick_peek(now: int) -> void:
 			print("[Peek] 超时仍未出结果，退回普通搭话")
 			agent.idle_remark()
 
+## 切换闲置表现：棋盘看向玩家、化身进入闲置姿态，进入闲置时关掉 TTS 语气词插话。
 func _set_idle_state(v: bool) -> void:
 	if board != null:
 		board.idle_attention = v
@@ -6095,8 +6471,7 @@ func _on_speech_skipped(group: int) -> void:
 # 反过来，本地丢弃的台词（走神作废 / 防复读）会留一条 `tomb` 占位：**吃掉它自己那条 speech**，
 # 避免把下一条台词的语音错配到它身上（后端那条语音本来就发出来了）。
 
-## 试听用的一句话（后端 POST /api/tts/speak 合成后回音频）
-const PREVIEW_TEXT := "嗯~ 我是 Azure，很高兴见到你，请多指教。"
+## 试听用的一句话在调用处按当前助手名拼（后端 POST /api/tts/speak 合成后回音频）
 const TTS_FETCH_TIMEOUT := 60.0     # 取音频/试听合成：比普通 REST 松一点（后端可能正在合成）
 
 ## 后端可读错误（409/404 都回 {"ok":false,"error":"..."}）：取它的 error 文案，取不到就回 HTTP 码
@@ -6251,11 +6626,14 @@ func _preview_tts() -> void:
 				tts.play_audio(body, 0)
 			return
 		_on_tts_status("试听失败：%s" % (_api_error_text(code, body) if code > 0 else "后端不可达"))
-	agent.fetch_bytes("/api/tts/speak", HTTPClient.METHOD_POST, {"text": PREVIEW_TEXT},
+	var prof := AssistantProfiles.profile(cfg.assistant_id)
+	var preview := str(prof.get("tts_preview", "我是 %s，请多指教。" % _assistant_name))
+	agent.fetch_bytes("/api/tts/speak", HTTPClient.METHOD_POST, {"text": preview},
 			done, TTS_FETCH_TIMEOUT)
 
 # ================= 调试截图 =================
 
+## 调试命令行：解析截图 / 视角 / 倾斜 / 侧栏 / 演示棋子等参数，布置好后等 2.5 秒截图并退出。
 func _handle_cli() -> void:
 	var yaw := 0.0
 	var pitch := 52.0

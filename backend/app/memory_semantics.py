@@ -9,6 +9,9 @@
 它是情绪记忆最稳定、也最容易和语言语速/句长对应起来的两轴。三维情绪里的
 好奇心仍留在 ``mood`` 元数据里，但不参与「记忆当时的情绪」标签。
 """
+# 【跨文件】上游：memory.py ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import json
 import math
@@ -50,6 +53,12 @@ _CHANGE_WORDS = (
 
 
 def _clamp01(x):
+    """``0..1`` 内的有限浮点，否则 ``None``——与 ``persona._clamp01`` 的差别是这里**报「不知道」**
+    而不是退 0：情绪维度缺失时上层要能区分「中性」和「没数据」（见 ``band`` 返回 -1）。
+
+    **跨文件**：``band`` / ``somatic_charge`` / ``blended_rank`` 共用；``memory.py`` 的
+    ``recall`` 依赖这个语义判断「这条旧记忆有没有情绪信息」。
+    """
     try:
         v = float(x)
     except (TypeError, ValueError, OverflowError):
@@ -60,6 +69,11 @@ def _clamp01(x):
 
 
 def _as_dict(mood):
+    """情绪载荷 → dict：直接给 dict 就用它，给 JSON 文本就解析，其它一律 ``{}``（不抛）。
+
+    ``mood`` 在库里可能以 JSON 文本存（旧行），在内存里是 dict（``EmotionModel.info``）——
+    本函数让上层不必关心来源形态。
+    """
     if isinstance(mood, dict):
         return mood
     if isinstance(mood, str):

@@ -14,6 +14,9 @@
 **就绪判定只认 ``state``，不认 ``ok``**：服务预热期会回 ``{"ok": false, "state": "warming"}``，
 按 ``ok`` 判会把「正在加载模型」误当成「不可用」。
 """
+# 【跨文件】上游：— ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import asyncio
 import time
@@ -62,9 +65,23 @@ def _resolve_visits(max_visits, default):
 
 
 class KataGoEngine:
+    """KataGo 云服务的**客户端**（不是引擎本体）：只发 HTTP、解析 JSON，不拉起任何子进程。
+
+    引擎与权重归部署侧（``katago_service/``）所有，本类只认 ``url`` / ``token`` 与两个超时。
+    """
+
     def __init__(self, url=DEFAULT_URL, token="", max_visits=500,
                  timeout_ms=REQ_TIMEOUT_MS, ready_timeout_ms=READY_TIMEOUT_MS,
                  client=None, ready_poll_sec=READY_POLL_SEC):
+        """按配置装配客户端；``client`` 只为测试注入（缺省自建 ``httpx.AsyncClient``）。
+
+        **输入**：``url`` 缺省 ``http://127.0.0.1:8100``；``token`` 非空才带
+        ``Authorization: Bearer``；``max_visits`` 是默认思考量（单次调用可覆盖，只增不减时由
+        ``agent`` 决定）；``timeout_ms`` 单次请求超时、``ready_timeout_ms`` 等预热的总预算、
+        ``ready_poll_sec`` 轮询间隔。
+        **硬约束**：``_client`` 由本类持有并负责 ``shutdown()`` 关闭；请求头只在构造时算一次
+        （改 token 必须重建实例，运行期不会热更）。
+        """
         self.url = (url or DEFAULT_URL).rstrip("/")
         self.token = token or ""
         self.max_visits = max_visits
@@ -124,9 +141,11 @@ class KataGoEngine:
             return False
 
     def is_dead(self) -> bool:
+        """引擎是否已被判死（传输层失败 / 服务自报 ``dead`` 才会置位，见 ``_fail``）。"""
         return self._dead
 
     def last_error(self) -> str:
+        """最近一次引擎错误的可读文案（经 ``/api/health`` 的 ``katago_error`` 暴露）。"""
         return self._last_error
 
     def stderr_tail(self, n=3) -> str:
@@ -135,11 +154,22 @@ class KataGoEngine:
         return " | ".join(tail)
 
     def _record_error(self, reason) -> str:
+        """记录「最近一次引擎错误」并打一行日志，返回原字符串方便链式使用。
+
+        这条文案会经 `/api/health` 的 `katago_error` 暴露给前端与排障脚本；
+        与 `_fail()` 的区别：`_record_error` **只记录不判死**（分析超时、503 预热、401 都属于
+        「引擎还活着，只是这次没成」），`_fail()` 才把 `katago_dead` 置位。
+        """
         self._last_error = reason
         print("[KataGo] " + reason)
         return reason
 
     def _fail(self, reason):
+        """判死：置 ``_dead`` 并记录原因。**只在传输层失败 / 服务自报 dead 时调用**。
+
+        分析超时、HTTP 503（预热中）、401 一律走 ``_record_error``——可恢复的错误不该
+        把 ``katago_dead`` 打上，否则前端会以为引擎永久没了。
+        """
         self._dead = True
         self._record_error(reason)
 
@@ -151,6 +181,7 @@ class KataGoEngine:
             print("[KataGo] 关闭 HTTP 客户端出错：%s" % e)
 
     def _url(self, path) -> str:
+        """拼完整 URL（``self.url`` 构造时已 ``rstrip("/")``，这里只管粘路径）。"""
         return self.url + path
 
     # ================= 分析 =================

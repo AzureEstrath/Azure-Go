@@ -10,6 +10,9 @@
 2. 分析线程数由构造参数 ``analysis_threads`` 决定（旧实现写死 ``-analysis-threads 1``）。
 3. ``shutdown`` 末尾多两行：置 ``_dead`` 并补 ``_last_error``，让关闭后的 ``state_name()`` 无歧义。
 """
+# 【跨文件】上游：— ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import asyncio
 import json
@@ -246,6 +249,16 @@ class KatagoProcess:
 
         结果一律吞掉：预热失败不抛异常，由 ``state_name()`` / ``is_dead()`` 反映状态。
         """
-        res = await self.analyze({"moves": [], "maxVisits": 1, "includeOwnership": False})
+        # v5.0.3：预热也要给全 KataGo 必填项。原来只有 moves / maxVisits，
+        # 分析引擎会回 "Must provide ... boardXSize"，服务因此一直停在 warming。
+        res = await self.analyze({
+            "moves": [],                    # 空盘：KataGo 要求 [] 或 [["B","Q16"], ...]
+            "rules": "chinese",
+            "komi": 7.5,
+            "boardXSize": 19,
+            "boardYSize": 19,
+            "maxVisits": 1,
+            "includeOwnership": False,
+        })
         if isinstance(res, dict) and "error" in res:
             print("[KataGo] 预热未成功：%s" % res["error"])

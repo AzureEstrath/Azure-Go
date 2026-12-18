@@ -25,6 +25,9 @@ LRU 双向淘汰、「失败整条降级 ``system``」、「``speak()`` 绝不�
    业务空闲 60 秒会被服务端回收（关闭码 4408）、单连接上限 1 小时，
    所以这里在空闲 / 超龄时**主动换新连接**，而不是等它断。
 """
+# 【跨文件】上游：— ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import asyncio
 import inspect
@@ -64,6 +67,7 @@ class _TaskFailed(Exception):
 
 
 def _text_of(cfg, name: str, default: str = "") -> str:
+    """读字符串配置：属性缺失 / ``None`` → ``default``，其余一律 ``str(...)``（不 strip，由调用方决定）。"""
     v = getattr(cfg, name, default)
     return default if v is None else str(v)
 
@@ -77,6 +81,7 @@ def _int_cfg(cfg, name: str, default: int, lo, hi) -> int:
 
 
 def _float_cfg(cfg, name: str, default: float, lo, hi) -> float:
+    """读浮点配置并钳到 ``[lo, hi]``；属性缺失 / 脏值（含无法转 float）一律退回 ``default``。"""
     try:
         return max(lo, min(hi, float(getattr(cfg, name, default))))
     except (TypeError, ValueError):
@@ -84,6 +89,7 @@ def _float_cfg(cfg, name: str, default: float, lo, hi) -> float:
 
 
 def _truthy(cfg, name: str, default: bool = True) -> bool:
+    """读布尔配置：属性缺失 / ``None`` → ``default``，其余按 ``bool(...)``（与配置侧同一口径）。"""
     v = getattr(cfg, name, default)
     return default if v is None else bool(v)
 
@@ -178,6 +184,12 @@ class AliyunTTSClient(TTSClient):
     """
 
     def __init__(self, cfg, http_client=None):
+        """沿用 :class:`TTSClient` 的构造，再补一份 WebSocket 状态。
+
+        输入：配置对象与可选 HTTP 客户端（本实现全程走 WebSocket，不使用后者）。
+        输出：无。``_task_lock`` 惰性创建并按事件循环绑定，``_warned`` 保证同一配置缺失只提示一次。
+        **硬约束**：构造期**不建连接、不发请求、不读盘**；连接与锁都在首次合成时才用。
+        """
         super().__init__(cfg, http_client)
         self._ws = None
         self._opened_at = 0.0
@@ -290,6 +302,7 @@ class AliyunTTSClient(TTSClient):
             # result-generated（句级元数据）/ 未知事件：不影响音频字节的拼接顺序
 
     async def _send(self, ws, frame: dict) -> None:
+        """把一帧 dict 序列化成 JSON 文本发出；保留中文（``ensure_ascii=False``），发送异常交调用方处理。"""
         await ws.send(json.dumps(frame, ensure_ascii=False))
 
     # ================= 连接管理 =================
@@ -336,6 +349,7 @@ class AliyunTTSClient(TTSClient):
     # ================= 配置读取 =================
 
     def _api_key(self) -> str:
+        """``tts_aliyun_api_key`` 去首尾空白；返回空串时 ``_synthesize`` 直接降级为系统语音。"""
         return _text_of(self.cfg, "tts_aliyun_api_key").strip()
 
     def _voice(self) -> str:
@@ -350,6 +364,7 @@ class AliyunTTSClient(TTSClient):
         return base + ("&" if "?" in base else "?") + tag
 
     def _headers(self) -> dict:
+        """握手头：``Authorization: Bearer <api_key>``；``tts_aliyun_tn`` 为真时再加 ``X-TTS-TN: enable``。"""
         headers = {"Authorization": "Bearer " + self._api_key()}
         if _truthy(self.cfg, "tts_aliyun_tn", True):
             headers["X-TTS-TN"] = "enable"   # 取值必须精确等于 enable（区分大小写）
@@ -382,6 +397,7 @@ class AliyunTTSClient(TTSClient):
         }
 
     def _timeout(self) -> float:
+        """单条合成的超时（秒）：``tts_timeout_sec`` 钳到 ``[1, 3600]``；非正 / 非法值退回 30。"""
         t = _float_cfg(self.cfg, "tts_timeout_sec", 30.0, 1.0, 3600.0)
         return t if t > 0 else 30.0
 
@@ -403,6 +419,7 @@ class AliyunTTSClient(TTSClient):
 
     @staticmethod
     def _continue_frame(task_id: str, text: str) -> dict:
+        """``continue-task`` 帧：只带 ``input.text``；超长由 ``_split_text`` 分段后多次发送。"""
         return {
             "header": {"action": "continue-task", "task_id": task_id, "streaming": "duplex"},
             "payload": {"input": {"text": text}},
@@ -410,6 +427,7 @@ class AliyunTTSClient(TTSClient):
 
     @staticmethod
     def _finish_frame(task_id: str) -> dict:
+        """``finish-task`` 帧：``input`` 为空对象；**必须发**，否则服务端不出尾部缓存音频。"""
         return {
             "header": {"action": "finish-task", "task_id": task_id, "streaming": "duplex"},
             "payload": {"input": {}},

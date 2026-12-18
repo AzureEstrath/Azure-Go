@@ -1,3 +1,5 @@
+## 【跨文件】上游：Main.gd、PetShell.gd
+## 　　　　　下游：—
 class_name ModeTransition
 extends CanvasLayer
 ## 桌宠 ⇄ 对弈的纸张转场（v4.6.0）。
@@ -18,7 +20,9 @@ var _covering := false
 var _active := false
 var _elapsed := 0.0
 var _duration := COVER_SEC
+var assistant_name := "Azure"
 
+## Godot 回调：挂到 layer 90，建纸幕与助手名标签，初始隐藏且不处理帧。
 func _ready() -> void:
 	layer = 90
 	_rect = ColorRect.new()
@@ -27,7 +31,7 @@ func _ready() -> void:
 	_rect.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(_rect)
 	_label = Label.new()
-	_label.text = "Azure"
+	_label.text = assistant_name
 	_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -39,6 +43,7 @@ func _ready() -> void:
 	visible = false
 	set_process(false)
 
+## 转场计时：按 alpha_at() 推进纸幕与文字的透明度，到点发 finished 并按方向定可见性。
 func _process(delta: float) -> void:
 	if not _active:
 		return
@@ -61,6 +66,7 @@ static func alpha_at(elapsed: float, duration: float, covering: bool) -> float:
 	t = t * t * (3.0 - 2.0 * t)
 	return t if covering else 1.0 - t
 
+## 转场是否正在进行（Main / PetShell 据此不叠加动画）。
 func busy() -> bool:
 	return _active
 
@@ -74,6 +80,7 @@ func cover_now() -> void:
 	_rect.color = Color(GufengTheme.PAPER, 1.0)
 	_label.add_theme_color_override("font_color", Color(GufengTheme.INK, LABEL_ALPHA))
 
+## 盖纸：从透明淡到满，COVER_SEC 秒后 resolve；若已有转场在跑，先等它结束。
 func cover() -> void:
 	if _active:
 		await finished
@@ -88,6 +95,7 @@ func cover() -> void:
 	set_process(true)
 	await finished
 
+## 揭纸：从满淡到透明，REVEAL_SEC 秒后 resolve；结束后让出鼠标。
 func reveal() -> void:
 	if _active:
 		await finished

@@ -10,6 +10,9 @@
 
 三个工具的名称即模型可见名（``@tool`` 用函数名），描述即「什么时候用它」。
 """
+# 【跨文件】上游：— ｜ 下游：prompts.py ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 from typing import Annotated, Any
 

@@ -6,6 +6,9 @@
 
 纯标准库、线程安全、失败安全：统计本身永远不影响主流程。
 """
+# 【跨文件】上游：agent.py、main.py、memory_service.py ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import threading
 import time
@@ -22,6 +25,7 @@ _STATS = {lane: {"active": 0, "count": 0, "total_ms": 0.0, "max_ms": 0.0, "last_
 
 
 def _valid(lane) -> bool:
+    """车道名是否已登记（只认 ``LANES`` 里的三条，别的字符串直接当「不统计」）。"""
     return str(lane) in _STATS
 
 

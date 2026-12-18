@@ -1,3 +1,5 @@
+## 【跨文件】上游：—
+## 　　　　　下游：—
 class_name ChatQueue
 extends RefCounted
 ## 玩家聊天在「她忙」时的本地排队（计划 06）。
@@ -39,12 +41,15 @@ func pop() -> String:
 		return ""
 	return _items.pop_front()
 
+## 当前排队条数
 func size() -> int:
 	return _items.size()
 
+## 队列是否为空（空时才允许直发）
 func is_empty() -> bool:
 	return _items.is_empty()
 
+## 清空队列（测试 / 收尾用）
 func clear() -> void:
 	_items.clear()
 

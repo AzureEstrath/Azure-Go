@@ -13,6 +13,9 @@
   所以不会因为一顿饭就把「苹果 + 辣椒」刻成固定印象。
 - 输出只给「常一起出现」的提示；是否成立、今天是不是这样，由当前对话决定。
 """
+# 【跨文件】上游：life.py、main.py、memory.py、memory_service.py ｜ 下游：— ｜ 总览：docs/PROJECT_MAP.md
+
+
 
 import re
 
@@ -58,6 +61,7 @@ class _Node:
     __slots__ = ("item", "count", "parent", "children")
 
     def __init__(self, item, parent=None, count=0):
+        """建一个 FP-tree 节点：元素 / 计数 / 父节点 / 子节点表。"""
         self.item = item
         self.count = int(count)
         self.parent = parent
@@ -65,6 +69,11 @@ class _Node:
 
 
 def _freq_items(transactions):
+    """统计每个元素出现在多少个事务里，返回 ``{item: count}``（FP-Growth 的第一遍扫描）。
+
+    **输入**：``transactions`` 是若干 token 集合（调用方已去重、过滤空串）。
+    **输出**：计数字典；不在任何事务里的元素不会出现，这里也不做支持度过滤。
+    """
     counts = {}
     for t in transactions:
         for item in t:
@@ -73,6 +82,12 @@ def _freq_items(transactions):
 
 
 def _build_tree(transactions, freq):
+    """按频次降序把事务插成 FP-tree，并为每个元素维护同项节点链（header）。
+
+    **输入**：``transactions`` 事务集合、``freq`` 已按支持度过滤的频次表。
+    **输出**：``(根节点, header)``；同一前缀共用路径，节点 ``count`` 是经过该路径的事务数。
+    **硬约束**：纯内存、纯标准库；元素顺序固定为「频次降序、同频按键名」，保证结果可复现。
+    """
     root = _Node(None)
     header = {item: [] for item in freq}
     for t in transactions:
@@ -179,6 +194,7 @@ def mine(transactions, min_support=3, max_len=3, max_items=20):
 
 
 def _support_count(transactions, subset):
+    """数有多少个事务完整包含 ``subset``（支持度计数）。"""
     return sum(1 for t in transactions if set(subset) <= set(t))
 
 
