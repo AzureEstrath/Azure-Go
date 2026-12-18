@@ -4,12 +4,237 @@
 > 能在 `INNOVATION.md` / README / 代码注释里确认的原创做法标【创新】并说明创新点，其余常规工程实现标【常】。
 > 行号以 v6.0.5 仓库为准；本清单由三部分拼接：后端核心、后端功能、前端与服务层。
 > 相关文档：`README.md`、`TECHNICAL.md`、`INNOVATION.md`、`docs/PROJECT_MAP.md`、`docs/API_MODE.md`。
+>
+> **这份文档写给两种人看：**
+> - **不懂技术也能读**：先看下面的「阅读指南」「通俗导读」「术语表」「模块速查表」；正文里每个模块标题下都有一句「大白话：……」，只看这句也能知道它在干嘛。所有代码行号、公式、英文缩写都可以跳过。
+> - **懂技术的人**：直接看每个条目里的「文件:行号 / 逻辑 / 备注」；需要背景时再回来看术语表和导读。两种信息写在同一份文档里，不会互相干扰。
 
 ## 图例
 
 - **【创新】**：项目自创或明确改进的机制（提示词结构、算法、状态机、交互/编排等），后续写清"创新在哪 + 逻辑"。
 - **【常】**：常规工程实现（路由、存储、客户端播放、配置读取等），同样给出逻辑与文件位置。
 - **文件:行号**：均为仓库内相对路径，便于直接跳转核对；重构后以函数名搜索为准。
+- **大白话**：每个 `##` 模块标题下的一行生活化解释；`通俗导读` 把整个项目讲成一个"小团队"。
+
+---
+
+## 阅读指南：两种读者怎么用这份文档
+
+### 给不懂技术的读者：三步看懂
+
+1. **先把它当成一个"小团队"**（见下一节「通俗导读」）：桌面窗口是前台，后端是办公室管家，大模型是"嘴和脑子"，KataGo 是围棋顾问，窥屏脚本是眼睛，语音服务是嗓子，数据库是档案柜。
+2. **想知道某个文件/模块在干嘛**：直接看正文里每个标题下的 `> 大白话：……`，或者查后面的「模块速查表」。例如：
+   - `state.py` → 棋局进度本与"悔棋照片"
+   - `memory.py` → 长期记忆仓库
+   - `tts.py` → 把文字变成声音的"播音员"
+3. **看到技术条目别慌**：例如
+   - 标题 `GameState.make_snapshot【常】`：这是一件叫"做快照"的具体工作；【常】表示常规做法，【创新】表示项目自己设计的做法。
+   - `backend/app/state.py:66-81`：这件事写在哪个文件的哪几行，相当于"页码"，可以跳过。
+   - 下面的圆点段落：它具体怎么做（技术细节，可跳过）。
+   - `备注`：为什么这么做、要注意什么（相当于"工作交接备注"，可挑着看）。
+
+**一条技术条目翻译成人话的示例：**
+
+> `GameState.make_snapshot【常】`
+> - 文件：`backend/app/state.py:66-81`
+> - 逻辑：在玩家落子前深拷贝棋盘、落子记录和记忆日志，供"俗手回档"用；一些备注类的记账故意不拷贝，由回档逻辑按手数裁剪。
+> - **人话翻译**：怕这一步走错没法后悔，所以每走一步之前先拍一张"局面照片"；退回哪一步，就恢复到那张照片。照片只保存棋局本身，不保存旁边的笔记。
+
+### 给懂技术的人：四层信息
+
+本清单每个方法条目统一为：**标题（方法名 + 创新/常规标记）→ 代码位置 → 核心逻辑 → 备注**。
+`通俗导读` 与 `模块速查表` 是索引，不会改变技术细节；遇到"这个模块为什么存在"的问题时可以先查速查表定位，再读对应条目。
+文中的"门控/阈值/滞回/降级"等词在术语表里有简短定义；具体常量、公式以代码和条目正文为准。
+
+---
+
+## 通俗导读：用生活化的话看懂整个项目
+
+### 一句话认识这个项目
+
+**Azure · 桌宠围棋助手**是一个住在 Windows 桌面上的虚拟伙伴：她会陪你下围棋、点评每一手、聊天、陪你玩桌游《深海科考》、帮你把课表和待办排进日历、提醒你做事；她还会悄悄记得你们聊过什么、下过多少盘棋，并且有三个不同性格的助手（Azure / Bordeaux / Snowink）可以选。
+
+### 它是一个"小团队"，每个成员负责什么
+
+| 角色 | 日常说法 | 在项目里对应什么 | 你能感知到 |
+| --- | --- | --- | --- |
+| 前台 / 展厅 | 你看到的窗口、棋盘、气泡、按钮 | 前端客户端（Godot 程序，`game/`） | 桌面宠物、围棋窗口、桌游、设置面板、动画与主题 |
+| 后台管家团队 | 记规则、查记忆、排日程、决定下一步做什么的办公室 | 后端服务（Python，`backend/app/`） | 棋局判定、AI 回复内容、日程、记忆、复盘报告 |
+| 语言大脑 | 负责"把话说得像人"的写手 | 大模型 LLM（本地 Qwen 或云端 API） | 她的聊天、棋评、讲解和安慰 |
+| 围棋顾问 | 棋力很高但不负责说话的专家 | KataGo 引擎服务 | 胜率、目差、推荐落点、后续变化图 |
+| 眼睛 | 看你在干嘛、识别屏幕文字 | 窥屏与资料扫描脚本（`peek/`，OCR + VLM） | 桌宠主动搭话、扫描课表/公告图片 |
+| 嗓子 | 把文字读出来 | 语音合成 TTS（本地 CosyVoice 或云端 API） | 她会用语音说话、聊天和点评 |
+| 档案柜 | 记住以前的事 | 一组 SQLite 数据库文件（记忆、画像、棋谱、日程等） | 她记得你下过多少盘、聊过的偏好 |
+| 电工 / 启动器 | 开机时把大家叫起来、按需关掉 | `dev_local.ps1` / `dev_api.ps1` / 打包脚本 | 一键启动本地版或 API 版服务 |
+
+### 一次"落子—点评"是怎么发生的（不懂技术版）
+
+1. 你在棋盘上点了一个位置，前台窗口把这一步发给后台管家。
+2. 后台先让围棋顾问 KataGo 看一看：现在谁领先、下哪里好、有哪些后续变化。
+3. 管家翻翻你们之前的记忆、你的棋风画像和当前情绪，决定这次用什么语气、要不要讲一个定式。
+4. 如果需要说话，管家把"她的性格 + 现在的局面 + 记忆提示"整理成一段说明，交给语言大脑（大模型）。
+5. 语言大脑写出一句点评；管家检查一下有没有说错事实、有没有把内部指令念出来，再交给前台。
+6. 前台把文字显示成气泡，同时让嗓子（语音合成）读出来；棋局、复盘和记忆被存进档案柜。
+7. 你觉得这手没下好？可以点"俗手回档"退回到落子前——因为每步之前都拍过"局面照片"。
+
+### 一次"普通聊天"是怎么发生的
+
+1. 你在桌宠右键聊天框里说一句话，前台发给后台。
+2. 后台顺手判断：这是在聊日常，还是在问棋？需不需要翻长期记忆、查日程/知识、或联想到以前的事？
+3. 管家把相关记忆（但不能把隐私或别人的事乱拿出来）和当前时间、心情整理成背景材料，交给语言大脑。
+4. 语言大脑按她的性格生成回复；如果开启了流式输出，文字会一个字一个字蹦出来；随后语音（或预制情绪音）播放。
+5. 聊天里提到的"明天下午提醒我交作业"会被另一条后台流水线识别成待办，帮你排进日程；聊到的偏好会慢慢写进记忆和审美小本本。
+
+### 它有哪些主要本领（功能地图）
+
+| 本领 | 用大白话说 |
+| --- | --- |
+| 围棋陪练 | 你下棋她点评；会按你的水平调整难度，偶尔故意走次优解让棋更有"人味"；可以退回到某一步重下；整盘棋能导出棋谱、做分段复盘。 |
+| 棋风画像 | 从你下过的棋里慢慢看出你的习惯（爱进攻还是求稳、喜欢占角还是扩张），点评时更懂你。 |
+| 定式导学 | 你走出常见定式时，她会像老师一样弹出卡片讲解；会不会讲由频率、你的水平、当前心情和"刚讲过没"共同决定。 |
+| 情绪与人格化 | 她有开心/平静/低落等情绪，而且情绪会慢慢消退、会受你影响；语气、表情、语音音高甚至选点风格都会跟着变。 |
+| 长期记忆 | 记得你们聊过什么、一起下过多少盘；会合并重复、忘掉过旧的，也会从一件事联想到另一件事；"回忆链"让她像人一样突然想起旧事。 |
+| 陪伴与窥屏 | 你切去别的窗口时，她会"看"一眼屏幕（识别文字与画面），在你忙时不打扰，在合适时搭话或递一句关心。 |
+| 桌游《深海科考》 | 内置一个轻松的文字桌游，可和三位助手一起玩/讨论，也会把过程写进记忆。 |
+| 日程管理 | 丢给她一张课表截图或一段文字，她能提取时间地点、提醒你到点做事，并按你的实际完成情况自动调整之后的安排。 |
+| 资料箱与共享网页 | 把资料图片/文档丢进指定文件夹，她扫描整理；日程会导出到一个可分享的网页，还能看你留的言。 |
+| 本地版 / API 版 | 本地版把"大脑/嗓子/眼睛"都养在自己电脑里（需要较好显卡/内存）；API 版把它们换成云端服务，开箱更省硬件，而记忆向量和屏幕文字识别这类轻量部分仍保留在本地。 |
+
+### 项目的创新点主要在解决什么
+
+（详细的技术写法在各条目的【创新】里，这里先给非技术读者一个总印象。）
+
+- **让情绪像真的在流动，而不是随机开关**：情绪分三档并带"防抖"（快到边界时不来回跳），会慢慢消退、带余温，还会影响说话语气、表情和选点。对应 `emotion.py`、`persona.py`、`agent.py`。
+- **让记忆像人脑一样分层**：有按关键词和语义找的长期记忆、有按"谁/哪里/发生了什么/什么感受"拆开的情景记忆、有词与词之间的联想网络，还有回忆链和"做梦式"整理遗忘。对应 `memory.py`、`element_memory.py`、`association.py`、`recall_chain.py`。
+- **让 AI 说话有分寸、有依据**：用多阶段提示词把"人设 + 阶段任务 + 记忆 + 盘面"分层组装；会核对"你昨天吃了什么"这类没证据的个人事实，避免瞎编；还会慢慢学你的审美偏好。对应 `prompts.py`、`prompt_chains.py`、`personal_facts.py`、`aesthetics.py`。
+- **让围棋教学不打扰对局**：定式讲解有五道门（资格、概率、冷却、水平/心情微调等）控制时机；难度在有限范围内自适应；有俗手回档和全盘分段复盘。对应 `joseki_gate.py`、`adaptive.py`、`agent.py`、`full_review.py`。
+- **让日程规划像私人助理**：能从聊天/图片里提取日程，用 EWMA 学习你实际耗时、用"机会约束"给任务留安全余量，再自动重排未来安排。对应 `schedule.py`、`schedule_learning.py`、`auto_plan.py`。
+- **同一套代码两种运行方式**：本地模型版和云端 API 版共用同一份客户端与后端逻辑，只通过配置切换，并在 API 版里保留轻量的本地 embedding/OCR。对应 `game/config.json`、`game/config.api.json`、`dev_local.ps1`、`dev_api.ps1`。
+
+---
+
+## 术语表（说人话）
+
+| 术语 | 一句话解释 | 在本项目里指什么 |
+| --- | --- | --- |
+| 前端 / 客户端 | 用户直接看到的界面部分 | Godot 写的桌面宠物、棋盘窗口、按钮和动画 |
+| 后端 / 服务端 | 在幕后算逻辑、存数据、调模型的部分 | Python FastAPI 服务，默认端口 8000/8001/8002 |
+| API | 程序之间打招呼、递数据的接口约定 | 前端调后端的 `/api/...` 接口；也指云端大模型服务 |
+| 本地模型 / 云端 API | 前者是模型跑在自己电脑，后者是租用别人服务器的模型 | 本地版用 llama-server/CosyVoice 等；API 版用 DeepSeek/OpenAI 兼容接口 |
+| LLM（大语言模型） | 能读懂并生成自然语言的 AI 模型 | 负责她的聊天、棋评、讲解文字 |
+| 提示词 / System Prompt | 给大模型看的"工作说明 + 角色设定 + 背景材料" | 决定她是 Azure 还是 Bordeaux、用什么语气、记住哪些事 |
+| Token | 模型计费/计算时的文字小单位，也是流式输出的小碎片 | `stream_tokens` 打开时文字逐块显示 |
+| Embedding（向量） | 把一句话变成一串数字，意思越近数字越像 | 长期记忆按"意思相近"搜索时用；本地版用 GGUF 小模型，API 版也可调云端 |
+| 余弦相似度 | 用两个数字串的夹角判断它们像不像（越接近 1 越像） | 记忆检索打分、语义去重 |
+| 词法 / 关键词检索 | 按字面词是否出现来找内容 | 记忆搜索的"字面通道" |
+| 混合检索 | 关键词找 + 向量语义找，再合并排序 | `memory.py` 的长期记忆召回 |
+| OCR | 从图片里把文字认出来 | 窥屏和资料扫描认屏幕/课表文字；本地版用 RapidOCR/PaddleOCR |
+| VLM（视觉语言模型） | 能看图并回答问题的多模态模型 | 窥屏描述画面、资料图片理解；API 版换成云端视觉接口 |
+| TTS | 文字转语音（播音员） | 本地 CosyVoice 或云端语音 API；`tts.py` 统一调度 |
+| 音色 / voice | 说话的声音样式 | Azure/Bordeaux/Snowink 各自配置或预制情绪音 |
+| KataGo | 开源围棋 AI 引擎 | 通过 `katago_service` 提供胜率、推荐点、后续变化分析 |
+| 胜率 / 目差 | 谁更可能赢、大概领先多少目 | 棋盘分析结果，用于点评、难度和形势展示 |
+| PV / 预测线 | 引擎给出的"接下来可能这样下"的一串变化 | `pv_lines.py` 提取 A/B/C 几条线，情绪偏航时从里面挑 |
+| 定式 | 围棋里常见的开局固定走法组合 | `joseki.py` 识别，`joseki_gate.py` 决定讲不讲 |
+| 俗手回档 | 对局中把某一手撤销重下 | `GameState.make_snapshot` 拍快照、`undo` 恢复 |
+| 门控 / Gate | 用若干条件共同决定"这件事要不要发生" | 如定式提示频率、回忆链触发、窥屏时机 |
+| 阈值 / 滞回 | 过线才切换；滞回是跨线时多留一点间隔防抖 | 情绪分带不来回闪、自适应难度不乱跳 |
+| 降级 / 兜底 | 主方案失败时换一个简单可靠的退路 | 语音失败换系统音、LLM 超时换短请求、云端失败可回退系统兜底 |
+| 缓存 | 把算过/拿过的结果先存着，下次直接用 | 语音音频、embedding 文本、健康检查结果缓存 |
+| 数据库 / SQLite | 一个存在本地文件里的小型表格数据库 | 记忆、画像、棋谱、日程、生命时间线等档案柜 |
+| 环境变量 | 操作系统层面传给程序的键值设置，常放密钥 | `AZURE_LLM_API_KEY` 等，优先于配置文件以保护 Key |
+| REST / WebSocket | 两种程序通信方式：一问一答 / 保持连线持续推送 | 普通请求走 REST；棋局事件、流式文字走 WebSocket |
+| JSON | 像"带字段名的清单"一样的文本数据格式 | 配置文件、接口返回数据都用它 |
+| 状态机 | 用有限几个状态和切换条件来描述流程 | 引擎预热/就绪/断开、助手忙碌/空闲等 |
+| 并发 / 锁 / 槽位 | 同时只能有一个任务用某个资源，避免打架 | 大模型一次只生成一条，其他请求排队 |
+| EWMA | 指数加权移动平均：新的数据权重大、旧数据慢慢淡出 | 学你实际做任务要多久、调整后续排程 |
+| 机会约束 | 不追求 100% 准，而是保证大概率能按时完成 | 排任务时按"平均耗时 + 安全余量"预留时间 |
+| FP-Growth / DBSCAN | 两种常见算法：找常一起出现的组合 / 把相似点自动聚成堆 | 词联想挖掘 / 情景记忆聚类 |
+| 守护线程 / 看护循环 | 后台定期检查某项服务还活着没的小工 | LLM 掉线看护、提醒循环、VLM 预热 |
+
+---
+
+## 模块速查表（每个模块在干嘛）
+
+> 详细条目在正文对应标题下；每个模块标题下也重复了一句 `> 大白话：……`，方便就地阅读。这一张表给想先"看全局"的读者。
+
+### 第一部分 · 后端核心（陪练与记忆的大脑零件）
+
+| 模块 | 一句话大白话 |
+| --- | --- |
+| `state.py` | 棋局进度本 + 悔棋快照；重开一局不会忘掉长期记忆 |
+| `board.py` | 围棋棋盘规则的裁判：气、提子、禁入点、打劫 |
+| `decay.py` | 旧事淡化时间表：越久以前的提示说得越含糊 |
+| `emotion.py` | 情绪天气系统：分档、防抖、消退，并驱动表情和语气 |
+| `engine.py` | 连接 KataGo 棋力顾问的管道，取回胜率与推荐点 |
+| `persona.py` | 关系感与说话分寸：熟悉程度、情绪余温、没聊完的问题 |
+| `aesthetics.py` | 审美小本本：从聊天里学你喜欢什么，并审查回复品味 |
+| `memory.py` | 长期记忆仓库：写入、去重、混合检索、情景整理与淘汰 |
+| `association.py` | 词语联想网：常一起出现的词连成线，帮助触景生情 |
+| `element_memory.py` | 细粒度情感记忆：实体—感受图、聚类、按情绪线索找回 |
+| `memory_service.py` | 记忆总管：什么时候记、捞哪些记忆放进提示词 |
+| `recall_chain.py` | 回忆链：聊着天突然想起旧事，但有五道门防没完没了 |
+| `profile_store.py` | 玩家画像的数据库存取与异常兜底 |
+| `game_store.py` | 棋谱档案柜：存棋局、查棋局、示例棋局 |
+| `knowledge.py` | 查不懂的知识并整理成记忆卡片；没配置就不联网 |
+| `personal_facts.py` | 事实核对员：没证据的"你昨天吃了啥"不瞎编 |
+| `events.py` | 事件消息总线：把棋局、心情、语音等消息递给前端 |
+| `life.py` | 生命时间线：跨天记录作息、关系、日程与互动反馈 |
+| `adaptive.py` | 自适应难度：按表现小幅调节，不忽难忽易 |
+| `joseki_gate.py` | 定式讲解开关门：频率、水平、心情、冷却一起决定讲不讲 |
+| `joseki_progress.py` | 定式学习进度本：避免同一条反复讲 |
+| `pv_lines.py` | 预测线挑选：从引擎结果里选几条后续变化备用 |
+| `coords.py` | 围棋坐标翻译：A1/T19 与程序 (x,y) 互转 |
+| `estimate.py` | 地盘估算：猜双方大致围了多少目 |
+| `tools.py` | 助手的发言小工具：查盘、查定式、复算胜率 |
+| `actions.py` | 清理模型输出里的内部动作/代码，避免念出来 |
+| `event_log.py` | 事件小账本，供调试和回放 |
+| `lanes.py` | 任务车道计时统计，防止互相堵车 |
+| `joseki.py` | 定式字典：旋转/镜像匹配棋盘，认出当前定式 |
+| `profile.py` | 棋风画像算法：从多盘棋提取并融合你的下棋习惯 |
+| `agent.py` | 围棋陪练主脑：分析、选点、偏航、定式、存档一条龙 |
+| `agent_graph.py` | 流程总导演：决定这一步先查什么、再说什么 |
+
+### 第二部分 · 后端功能（管家的日常业务）
+
+| 模块 | 一句话大白话 |
+| --- | --- |
+| `main.py` | 后端总入口：启动服务、开放接口、分发棋局/聊天/日程/桌游请求 |
+| `config.py` | 配置读取与防呆：读文件、纠脏值、隔离三位助手 |
+| `llm_chain.py` | 大模型连接器：组装请求、流式接收、清理"思考段" |
+| `llm.py` | 大模型调度：控制字数/时间预算、排队与失败降级 |
+| `prompt_chains.py` | 提示词流水线：按阶段拼装人设、规则、记忆和盘面 |
+| `prompts.py` | 人设与话术库：三位助手的性格、话术、记忆/时间注入段 |
+| `speech_text.py` | 语音稿清洗：去符号、分短句，读起来更顺 |
+| `tts.py` | 语音总管：本地/云端语音合成调度、缓存与兜底 |
+| `tts_aliyun.py` | 阿里云语音合成通道（WebSocket） |
+| `schedule.py` | 日程解析：从图片/文字里抽出时间和事项并统一格式 |
+| `schedule_chat.py` | 聊天里顺手记日程、取消日程 |
+| `schedule_facts.py` | 时间事实核对："后天"换算成具体日期并检查 |
+| `schedule_learning.py` | 日程学习：统计实际耗时与拖延，改进以后排程 |
+| `auto_plan.py` | 自动排程器：按截止时间、优先级和余量把任务排进空档 |
+| `exam_plan.py` | 考试复习规划：拆成几次复习并留考前余量 |
+| `schedule_export.py` | 导出共享日程网页所需的数据与留言板 |
+| `boardgame.py` | 桌游《深海科考》规则判定、决策与群聊记忆 |
+| `chat_desire.py` | 聊天欲望路由：用规则决定说不说、说多长、什么方向 |
+| `status_card.py` | 三位助手的公开标签文案 |
+| `cross_assistant.py` | 让助手知道另一位助手的近况（只读、有限度） |
+| `file_service.py` | 资料箱管家：扫描文件夹并调度 OCR/VLM 提取信息 |
+| `sgf.py` | 标准围棋棋谱 .sgf 的导入导出 |
+| `full_review.py` | 长棋局切段复盘再汇总 |
+
+### 第三部分 · 前端与服务层（用户看得到的外壳与技术工人）
+
+| 模块组 | 一句话大白话 |
+| --- | --- |
+| `game/scripts/app` | 启动画面、助手选择、桌宠窗口、右键菜单与聊天/窥屏调度 |
+| `game/scripts/core` 与 `net` | 读配置、坐标/棋谱小工具、和后端收发消息与排队 |
+| `game/scripts/services` | 声音播放：语音、嘴型配对、落子音效 |
+| `game/scripts/ui` | 主界面与视觉：棋盘、聊天栏、复盘报告、定式卡、主题、虚拟形象、动画 |
+| `game/scripts/minigame` | 桌游小游戏界面与桌游内对话/交互 |
+| `peek/` | 眼睛：截屏、识别屏幕文字、理解画面、扫描资料图片 |
+| `tools/` 与 `katago_service/` | 外围工具：本地模型启动、定式提取、网页发布、KataGo 独立服务 |
+| `site/` 与 `dev_local.ps1` | 共享日程网页 + 本地版一键启动脚本（API 版用 `dev_api.ps1`） |
 
 ---
 
@@ -62,9 +287,9 @@
 
 ---
 
----
-
 # 第一部分 · 后端核心模块
+
+> **【大白话 · 第一部分】** 这一部分是陪练与记忆的"大脑内部零件"：棋局怎么记、规则怎么判、情绪怎么流动、记忆怎么存和找、定式怎么认、画像怎么攒、每一步由谁来决定。不懂技术的读者只需看每个文件标题下的"大白话"一句，知道每个零件负责什么即可；懂技术的读者继续看下面的方法条目。
 
 # 全项目实现方法清单 · backend 核心模块
 
@@ -73,6 +298,8 @@
 > 每条格式：文件:行号 / 逻辑 / 备注。
 
 ## state.py
+
+> 大白话：棋局进度本和"悔棋照片"：记住下到哪、每手备注、哪里下亏了，随时能退回之前某步。
 ### GameState.make_snapshot【常】
 - `backend/app/state.py:66-81`
 - 在玩家落子前深拷贝可恢复状态：`board.clone()`、`moves`、`move_seq`、`memory_log`、`joseki_log`、`joseki_counted/dropped`、`player_ranks`。`move_notes/losses` 故意不入快照，由 `agent.undo` 按 `move_no` 裁剪。
@@ -95,6 +322,8 @@
 - 备注：`coords`、前端、`board_summary` 都按 `move_seq` 下标对齐手数。
 
 ## board.py
+
+> 大白话：围棋规则裁判：数气、提子、判断禁入点和打劫，保证棋盘判定不出错。
 ### GoBoard._group_and_liberties【常】
 - `backend/app/board.py:57-79`
 - 从 `(x,y)` 用栈做四邻 DFS，返回整块同色坐标 `group` 与气数计数 `libs`（共享气只数一次：遇 `EMPTY` 即 +1）。斜向不计连，复杂度 O(块大小)，只读。
@@ -113,6 +342,8 @@
 - 备注：`stones_list` 直接进 `GameState.payload`。
 
 ## decay.py
+
+> 大白话：旧事淡化时间表：越久以前发生的事，在用的时候说得越含糊，避免 AI 老翻旧账。
 ### level【常】
 - `backend/app/decay.py:47-61`
 - 纯函数：`d = now_move_no - event_move_no`，`DECAY_SPAN=[1,3,6]` 累计上界 → 档 1(d≤1)/档 2(d≤3)/档 3(d≤6)/档 4(d≤12)，超过 12 返回哨兵 `DECAY_DROPPED=0`；脏值或 `d<0`（悔棋后手数回缩）也返回 0，不抛异常。
@@ -123,6 +354,8 @@
 - 备注：`subject="我"` 时档 1 追加「我要进行微量的情绪平衡来调整」；`subject="你"` 供 `player_bad` 事件。
 
 ## emotion.py
+
+> 大白话：情绪天气系统：开心/平静/低落等情绪会分档、防抖、慢慢消退，并影响表情、语气和语音音高。
 ### EmotionModel._band / _region_of（三维分带滞回）【创新】
 - `backend/app/emotion.py:345-378`（常量 21-30）
 - 每维三带（`BAND_LO=1/3`、`BAND_HI=2/3`），`region = band(v)*9 + band(c)*3 + band(a)` → 27 区域（索引表 `REGIONS` 53-93 给 morphs/filler/pitch/burst）。分带带滞回 `HYST=0.035`：相邻跨带须越过边界 `edge±HYST` 才切换，一次跨两带直接接受。
@@ -141,6 +374,8 @@
 - 备注：`parse_delta` 是 `EmotionModel` 与 `LLMClient.mood_delta` 结构化输出的回退路径。
 
 ## engine.py
+
+> 大白话：连接 KataGo 围棋顾问的管道：把棋盘送去分析，拿回胜率、推荐点和后续变化，掉线会重试。
 ### KataGoEngine.start / 状态机（warming/ready/dead）【常】
 - `backend/app/engine.py:104-141`（`_health_state` 36-47，`_record_error/_fail` 156-174）
 - 轮询 `GET /health`：只认 `state` 字段（`warming` 继续按 `READY_POLL_SEC=1s` 轮询，总预算 `READY_TIMEOUT_MS=180000ms`；`ready` 成功；`dead` 置 `_dead`）；连接/超时置死，响应形状异常只记错不判死。`_record_error` 只更新 `last_error`，`_fail` 才置 `_dead=True`。
@@ -155,6 +390,8 @@
 - 备注：`agent.py` 靠 `"error" in analysis` 判定失败。
 
 ## persona.py
+
+> 大白话：关系感与说话分寸：把你们的熟悉程度、刚刚的情绪余温、还没聊完的问题变成说话方式。
 ### relationship_stage / relationship_note【常】
 - `backend/app/persona.py:29-83`
 - 关系分 `score = games_total + min(INTERACTION_CAP=6, interactions_total // 8)`，按门槛 `STAGES`（0 初识 / 3 熟悉 / 10 熟络 / 30 老搭档）取阶段；`relationship_note` 输出语气指令（<3 盘或初识未下棋为空串），熟络/老搭档且配置了 `address_name` 才允许改用昵称。
@@ -193,6 +430,8 @@
 - 备注：语义过滤在 `agent_graph` 窥屏链路，这里只提供共用词表。
 
 ## aesthetics.py
+
+> 大白话：审美小本本：从聊天中慢慢记住你喜欢什么棋风与表达，回复跑偏时会重写。
 ### 状态归一 sanitize / default_state / _clamp【常】
 - `backend/app/aesthetics.py:94-99,168-239`
 - 八维 `AXES`（mood/craft/structure/gentleness/story/quiet/novelty/liveliness），三助手各有基线（Azure 重意境克制、Bordeaux 偏明快新奇、Snowink 偏温柔安静）。`sanitize`：轴值夹 `[AXIS_MIN=0.15, AXIS_MAX=0.95]`、作品按 `(owner,name)` 去重、`verdict` 夹 `[-1,1]`、`tags` 最多 4、按时间倒序保留 `MAX_WORKS=40`；脏值不抛。
@@ -219,6 +458,8 @@
 - 备注：`has_known_user` 由 `has_user_preference` 决定。
 
 ## memory.py
+
+> 大白话：长期记忆仓库：把聊天和棋局写成记忆，按字面关键词和语义找回来，会去重、归并、淘汰旧条目。
 ### MemoryStore.write（去重 + 情绪落库 + 淘汰）【常】
 - `backend/app/memory.py:447-536`（`_evict` 431-443）
 - 单条截 `MAX_TEXT_LEN=200`；`(tag, text)` 相同视为重复：返回既有 id，若旧行已 `superseded` 则重新激活，有 meta/情绪则更新；新行附 `emo_v/emo_a/emo_tag`（由 `memory_semantics.emotion_of_mood` 转二维矩阵，缺失写 -1 不伪造 0）与 `meta.somatic_charge`；向量写 `vectors(mem_id, vec, model, dim)`；超 `MEMORY_MAX_ROWS=2000` 按 `ts,id` 升序淘汰最旧并连带删向量。embedding 调用在锁外，写库失败只打日志返回 `None`。
@@ -249,6 +490,8 @@
 - 创新点：把 FP-Growth 弱偏好关联挖掘放进长期记忆（见 association.py）。
 
 ## association.py
+
+> 大白话：词语联想网：统计哪些词经常一起出现，让助手能从一件事自然联想到另一件事。
 ### tokens_from_text【常】
 - `backend/app/association.py:24-55`
 - 按 `LEXICON`（约 70 个日常元素：食物/学习/活动）长度降序做子串命中，再加 3 字符以上 ASCII 词，小写去重，截断 `limit=20`；不足 2 个 token 返回 `[]`（无共现）。
@@ -263,6 +506,8 @@
 - 备注：默认门槛与 `MemoryStore.refresh_associations` 一致。
 
 ## element_memory.py
+
+> 大白话：细粒度的情感记忆：把"谁、在哪、发生什么、什么感受"拆成小卡片连成图，按情绪线索找回并定期整理遗忘。
 ### extract_elements / classify_clause / _importance【常】
 - `backend/app/element_memory.py:88-140,199-238,319-359`
 - 规则抽元素：每方按标点切句取 6–80 字短句、双方各最多 4 句、总上限 `MAX_ELEMENTS_PER_TURN=6`（玩家优先）；`classify_clause` 按正则优先级判 preference/plan/feeling/fact；`_importance` 基准 0.40（偏好/计划 0.60、情绪 0.55），命中承诺/考试/deadline → 0.85，强情绪 → 0.62，兴趣线索 +0.05，`+0.05*clamp(a)`，夹 `[0.2,1.0]`。valence 以对话 mood 为底，正/负情绪词分别夹到 `≥0.68 / ≤0.32`，arousal 强烈词 `≥0.72`、疲惫词 `≤0.32`。`_entities_from_text` 抽固定词表/《书名》/三位助手名/英文专名最多 8 个。
@@ -293,6 +538,8 @@
 - 创新点：遗忘建模为状态迁移（可恢复），情绪链只走同情绪簇/近邻。
 
 ## memory_service.py
+
+> 大白话：记忆总管：决定什么时候记、记什么、把哪些记忆放进提示词，也负责跨助手近况和情景记忆的统一入口。
 ### EmbedProvider / _make_local_provider / _make_http_provider / build_embed_fn【常】
 - `backend/app/memory_service.py:44-320`
 - `EmbedProvider` 带 `model_id`（向量指纹）、`query_prefix`（仅查询加前缀）、`batch_fn`；本地 GGUF 提供者懒加载 `llama_cpp.Llama`，L2 归一化（余弦退化点积）、文本 SHA-256 作键的 OrderedDict LRU（容量 `embed_cache_size`）、进程内 `call_lock` 串行、批量只发未命中项并按 `index` 回填；HTTP 提供者走 OpenAI 兼容 `/v1/embeddings`（`max_retries=0`，本机无 key 用 `sk-local` 占位，支持 `embed_documents` 批量）。`build_embed_fn` 按 `embed_mode`（auto/local/http/off）装配，本地失败可降级 HTTP，全失败返回 `None`（退回关键词检索）。
@@ -319,6 +566,8 @@
 - 创新点：公开标签只从摘要挑、可读不可写对方私密内容，构成「愿意让对方知道的一小部分」的信任边界。
 
 ## recall_chain.py
+
+> 大白话：回忆链：聊着聊着触发"突然想起一件旧事"，但设了五道门槛，不会没完没了地跑题。
 ### max_depth / start / advance（回忆链状态）【创新】
 - `backend/app/recall_chain.py:20-24,131-172`
 - 链字典 `{topic, depth, max_depth, start_ts, last_ts, mood{v,a}, source, ids}`；`max_depth`：v≤0.38 或 a≤0.24 → 1（短链）；亲近 `affinity≥0.65` 且 `v≥0.62 且 a≥0.35` → `MAX_DEPTH_CAP=3`；其余 2。`advance` 返回新字典（深度+1、刷新 last_ts、ids 保留最近 8 条）。
@@ -333,6 +582,8 @@
 - 备注：纯逻辑无 IO，时钟/随机/情绪由调用方注入。
 
 ## profile_store.py
+
+> 大白话：玩家画像存档：保存你下棋习惯和长期人设字段的数据库，读写失败时会安全降级。
 ### ProfileStore._open / _degrade（降级收口）【常】
 - `backend/app/profile_store.py:336-370`
 - 每次调用自开自关一条 sqlite 连接（`timeout=LOCK_TIMEOUT_SEC=3.0`，不跨线程共享），幂等执行 `_SCHEMA` 三表（games/profile/persona）；仅写路径 `create=True` 才建目录。任何异常由 `_degrade(action, err, fallback)` 捕获：同类原因本实例只打一行日志，返回 `0/None/[]/{}`，绝不抛。
@@ -347,6 +598,8 @@
 - 备注：`blunder.top_type`、`persona.address_pref` 非数值维存字符串；profile 与 memory 库互不依赖。
 
 ## game_store.py
+
+> 大白话：棋谱档案柜：保存、读取、删除下过的棋局，还会放一盘示例棋局。
 ### _clean_moves / _num / _json / _load（棋谱清洗与防毒化）【常】
 - `backend/app/game_store.py:26-27,89-154`
 - `_clean_moves` 把 `[[color,gtp]]` / `{color,gtp}` 归一为 `[["black","Q16"],...]`（颜色认 b/black/黑、w/white/白，空坐标写 `pass`，超 `MAX_MOVES=1000` 截断，坏条目跳过）；`_num` 把 None/脏值/NaN/inf 一律转 `None`（区分「没量过」与 0.0，避免 NaN 毒化列表 JSON 序列化）；`_json/_load` 容错序列化与解析。
@@ -361,6 +614,8 @@
 - 备注：避免前端并发刷新两次各塞一条示例。
 
 ## knowledge.py
+
+> 大白话：查知识的小助手：遇到不懂的知识点去查一次并整理成记忆卡片，没配置网络就不查、不打扰。
 ### need / query_of / parse_structured（查证门控与结构化）【常】
 - `backend/app/knowledge.py:56-166`
 - `need(text, reply)`：长度<6 或命中 `_BLOCK_RE`（日程/棋局/作业等）或 `_PERSONAL_RE`（私人吃睡语境）直接不查；命中 `_QUESTION_RE`（什么是/为什么/原理/查一下…）或她上一句露怯（`_UNCERTAIN_RE`）且含疑问词/长度≥10 才触发。`query_of` 剥称呼、客套前缀、句末语气词并截 `MAX_QUERY=120`。`parse_structured`：用括号配对找第一个合法 JSON，取 `topic/summary/facts/confidence`（默认 0.55），摘要截 `max_chars`，facts 去重最多 `MAX_FACTS=4` 每条 90 字；非 JSON 回答只当 `confidence=0.5` 低置信摘要；`conf < min_confidence=0.55` 返回 `None`。
@@ -375,6 +630,8 @@
 - 备注：下一轮相关话题才注入。
 
 ## personal_facts.py
+
+> 大白话：事实核对员：防止 AI 随口编造"你昨天吃了什么"这类没证据的个人事实。
 ### collect_evidence（证据边界）【创新】
 - `backend/app/personal_facts.py:26-168`
 - 证据只收玩家亲口原话：`history` 中 `role=='user'` + `recent_chats` 的 `user_text` + 当前句，去重保序（新→旧）；问句（`_QUESTION_RE`）不算证据；`_user_ate` 要求陈述句含「吃/喝+了/过/完/好/饱」且提到该餐次词或「饭」，同一句含 `_MEAL_NEG_RE`（饿了/没吃/退掉）则作废；`_user_said` 要求含「我/咱」。反向线索只看最近 `_NEG_WINDOW=8` 条。
@@ -389,6 +646,8 @@
 - 备注：假事实不写聊天历史与长期记忆。
 
 ## events.py
+
+> 大白话：事件消息总线：把"该你下了、形势变了、她在思考、语音片段"等消息打包送往界面。
 ### 事件构造器族（message/state/info/estimate/ownership/difficulty/busy/mood）【常】
 - `backend/app/events.py:57-217`
 - 统一 `{"type": ...}` 协议：`message(kind,text,move)` 是唯一进气泡的台词（kind：ai/ai_notice/ai_comment/ai_move/ai_idle/ai_review/ai_remind/ai_schedule）；`state` 并入 `GameState.payload`；`info` 只给右栏两数字；`estimate` 清洗点目载荷（cells 只留合法坐标/颜色、去重、≤361 条，`lead` 非有限数→None，komi 缺省 7.5）；`ownership` 逐点归属转 float 脏值退 0；`difficulty` 档位/基线夹 `[1,5]` 缺省 3；`busy` 必须与加解锁成对；`mood` 原样并入，复盘期间不发。
@@ -403,6 +662,8 @@
 - 备注：WS 事件分发基础设施。
 
 ## life.py
+
+> 大白话：生命时间线：跨天记录你们的作息、关系、日程和互动反馈，让助手知道你多久没来、今天大概在忙什么。
 ### _evolve_locked / _apply_interaction_locked（五维慢变量）【创新】
 - `backend/app/life.py:41-50,183-200,1618-1664`
 - 无互动时按真实流逝小时 `dt_h` 做闭式指数推演：`energy → ENERGY_FLOOR(0.12)+(energy-0.12)*exp(-dt_h/8h)`；`boredom → 1-(1-boredom)*exp(-dt_h/3h)`；`affinity/trust/dominance` 以 72h/120h/48h 时间常数回基线（0.35/0.50/0.50）。互动事件按 `_INTERACTION_EFFECTS` 加小增量（五元组 energy/boredom/affinity/trust/dominance），如 `chat=(0.080,-0.180,0.012,0.004,0.010)`、`praised=(0.060,-0.060,0.045,0.020,0.015)`、`jealous` 只影响 boring/dominance 不扣好感；全部夹 `[0,1]`；时钟倒退跳过。
@@ -425,6 +686,8 @@
 - 备注：全部失败开放；WAL 等 PRAGMA 在 `_open` 里设置。
 
 ## adaptive.py
+
+> 大白话：自适应难度：根据你的胜率和聊天信号在有限范围内微调棋力，太简单加一点、太难松一点，不会乱跳。
 ### profile_adj / chat_signal / performance_signal（三路输入）【常】
 - `backend/app/adaptive.py:30-114`
 - 画像：`blunder.rate` 置信度 `<0.30` 不用；`value≥0.20` → -1 档、`≤0.05` → +1 档。聊天 `chat_signal`：先查 `HARDER_WORDS`（认真点/太简单/别放水…）→ +1，再查 `EASIER_WORDS`（太难/让着我/放水…）→ -1（避免「别放水」被误判）。表现：最近 `WINDOW=6` 手中 rank（-1 记 6）、drop、black_wr；吃力条件 `avg_rank≥2.5`、`avg_drop≥0.07`、`wr≤0.36` 满足任意两条 → -1；压制要求 `avg_rank≤1.2 且 avg_drop≤0.025 且 wr≥0.64` 三条全满足 → +1；样本<3 不判。
@@ -439,6 +702,8 @@
 - 创新点：只弱化不强化，胜率损失容差 + 概率双门控。
 
 ## joseki_gate.py
+
+> 大白话：定式讲解的开关门：结合频率、你的水平、当前心情和冷却时间，决定什么时候适合弹出讲解卡片。
 ### eligible（资格层）【创新】
 - `backend/app/joseki_gate.py:28-41,101-118`
 - `teach_on=False` 一律无资格；只认 `STRUCTURE_KINDS=('entered','branch','formed')` 或 `'deviated'`（中段推进无资格）；`mistake=True`（真亏且偏离库线）直接有资格，绕过频率层与冷却；否则族历史计数 `seen < FREE_TEACH_TIMES=3` 才有资格（前 3 次免费讲，第 4 次起只有走错才教）。
@@ -453,53 +718,71 @@
 - 创新点：只吃局内既有 rank 与情绪快照、不新增持久化，把棋力与情绪做成 ±10% 的轻度偏置。
 
 ## joseki_progress.py
+
+> 大白话：定式学习进度本：记录哪些定式已经见过、讲过，避免同一条反复讲。
 ### JosekiProgress.seen / bump / unbump / forget_all【常】
 - `backend/app/joseki_progress.py:40-117`
 - 单表 `joseki_seen(family PRIMARY KEY, count, last_ts)`；`bump` 用 UPSERT `count+1` 并更新 `last_ts`；`unbump` 执行 `count = MAX(0, count-1)` 且不改 `last_ts`（行不存在不新建）；`forget_all` 先 COUNT 再 DELETE 返回清掉族数。`_change` 写失败返回写前旧值，`seen` 读不到返回 0（=第 1 次）。
 - 备注：计数只在门控命中、真的讲了时 `bump`（走错必讲照旧计数），跨局存活；每次调用自开自关连接、异常只打一次日志。
 
 ## pv_lines.py
+
+> 大白话：预测线挑选器：从引擎结果里挑出最有代表性的几条后续下法，供讲解或情绪偏航使用。
 ### extract_lines（从单次分析提取 A/B/C 预测线）【创新】
 - `backend/app/pv_lines.py:50-114`
 - 线 A = `move_infos[0]` 首手 + `pv` 剥掉重复首手后的前 `pv_len-1` 手（默认 5 手）；B/C 在前 `candidates=10` 个候选中依次取满足「与已选每条线逐手差异 `_diff ≥ diverge_min=2`（只比到较短长度）」且「与 A 胜率差 `|wr-wr_a| ≤ max_drop=0.05`」的候选；凑不齐有多少用多少；`drop=|wr_a-wr_b|`，B/C 附 `diff_from_a/diff_from_b`。
 - 创新点：零额外 KataGo 调用，复用同一次 `moveInfos` 的 pv 取多条可比较线，供不完美棋风在 A/B/C 间阶梯挑选；脏候选不抛。
 
 ## coords.py
+
+> 大白话：围棋坐标翻译：把 A1/T19 这类坐标和程序内部用的 (x,y) 互相转换并检查合法性。
 ### gtp_to_xy / xy_to_gtp / valid / letter【常】
 - `backend/app/coords.py:12-70`
 - 列字母 A–T 跳过 I（`letter(i)` 当 `i≥8` 后移一位；反向 `col≥8` 减一）；行 `y = 19 - row`（内部 y=0 为顶行）；`pass`/空串/越界返回哨兵 `(-1,-1)` 不抛；`xy_to_gtp` 不校验边界（调用方先过 `valid`）；`_to_int` 复刻 GDScript 前导整数解析。
 
 ## estimate.py
+
+> 大白话：地盘估算：根据棋子分布猜双方大概围了多少目，用于形势判断和点目展示。
 ### build / _flat / _stones_map（点目归属收敛）【创新】
 - `backend/app/estimate.py:24-121`
 - 纯函数复用 analyze 的 `ownership`（扁平 361 点，`index=y*19+x`，兼容 19×19 嵌套），逐个夹 `[-1,1]`；只输出 `|ownership| ≥ SHOW_THRESHOLD=0.5` 的「定了的点」：归属与棋子同色 ⇒ 活子不标，异色 ⇒ 死子标在棋子上；`cells=[[x,y,side]]`，`black/white` 只数标出的点，`lead` 与右栏目差同源（`prompts.to_black_perspective` 黑视角，正=黑领先）；`komi=7.5`。无有效 ownership 返回 `None`。
 - 创新点：点目只标确定点、活子不标死子标、与右栏数字同源不打架；不进台词与 LLM 上下文。
 
 ## tools.py
+
+> 大白话：助手发言前的小工具箱：可以自己查盘面、查定式、复算胜率，让说的话有依据。
 ### katago_analyze / joseki_lookup / board_query（发言侧工具）【常】
 - `backend/app/tools.py:24-91`
 - LangChain `@tool` 三件套：`katago_analyze` 调 `engine.analyze(moves)` 返回黑胜率/目差/Top5 候选（`TOP_MOVES=5`）；`joseki_lookup` 先精确后子串宽松匹配 `JosekiData.LIST` 返回定式要点，未命中列出库名；`board_query` 把棋谱画成紧凑盘面图与坐标清单。所有异常转成 `FAIL_PREFIX="工具执行失败："` 前缀的可读中文，`failed(text)` 据此判 `ok=False`。
 - 备注：工具只影响她怎么说，不影响落点；输出永不直接当台词。
 
 ## actions.py
+
+> 大白话：动作清理：把大模型输出里像代码或内部指令的内容剥掉/改写成自然语言，避免念给用户听。
 ### strip_actions / clean_actions / looks_structured / naturalize【常】
 - `backend/app/actions.py:19-163`
 - `_TAG_RE` 匹配 `{...}`（1–16 字）；`strip_actions` 删除全部标签供 TTS；`clean_actions` 仅保留 `ALLOWED` 白名单（笑/大笑/得意/惊讶/担心/难过/脸红/思考及同义词→前端动作键），最多 `limit=2` 个，多余与未知标签删除，折叠多余空格。`looks_structured` 判断整条回复是否 JSON（排除句首短动作标签 `{笑}`）；`naturalize` 解析 JSON 中的 items/schedule 等列表，含日程条目时返回「嗯，记下了。」，无法识别的 JSON 返回空串（绝不把半截 JSON 进气泡）。
 - 备注：白名单刻意很小，防止模型自造前端演不出的动作。
 
 ## event_log.py
+
+> 大白话：事件小账本：按顺序记下发生过的事件，用于调试与回放。
 ### EventLog.add / all / reset【常】
 - `backend/app/event_log.py:21-85`
 - 局内内存事件表 `{move_no, ts, kind, text, detail}`，只增不减、不随悔棋回退（「发生过就是发生过」）；去重键 `(kind, 折叠空白去首尾的 text)`，命中返回 `None`；`EVENT_KINDS` 含 ai_bad/ai_style/player_bad/player_good/chat/joseki（joseki 预留），未知 kind 不丢；`reset` 清空事件与去重集合。
 - 备注：事件原文只给模型当素材，永不进台词。
 
 ## lanes.py
+
+> 大白话：任务车道计时统计：给同时进行的任务分车道，防止一件事堵住所有工作。
 ### begin / end / track / snapshot（任务车道统计）【常】
 - `backend/app/lanes.py:13-80`
 - 三条车道 foreground/persona/background；每次 `begin` 递增 active 并返回 `time.monotonic()`，`end` 计算毫秒耗时累计 `count/total_ms/max_ms/last_ms`，线程锁保护、失败安全；`track(lane)` 上下文管理器；`snapshot` 深拷贝、`reset` 清空。参考多层反馈队列但**不改变执行顺序**，仅可观测与预留路由入口。
 - 备注：统计永远不影响主流程。
 
 ## joseki.py
+
+> 大白话：定式字典：内置常见定式形状，用旋转/镜像去匹配当前棋盘，认出你走的是哪一套。
 ### JosekiData / _norm / _opp / _pat_line（定式库与角部归一化）【常】
 - `backend/app/joseki.py:26-179,182-220,264-273`
 - `LIST` 为约 24 条入门定式（星位/小目/三三），每条 `seq=[[col, nx, ny],...]`（col 0=先落子方、1=另一方；归一化坐标：星位 (3,3)、小目 (3,2)、三三 (2,2)），来自本地 KataGo（b18c384nbt，400 visits）自对弈实测提取（2026-10）；`family` 为跨局计数键（star_33/komoku_tsuke 等）。`_norm` 把四角映射到左上归一化坐标，`_denorm` 逆映射回真实棋盘高亮，`_pat_line` 把库线落到真实坐标与颜色。
@@ -510,6 +793,8 @@
 - 创新点：纯本地零引擎；进入优先于 formed/branch，中段推进刻意沉默；候选锚定同色防自相矛盾；输出 kind/family/name/k/line/points/candidates/expect 直接喂定式卡片与门控。
 
 ## profile.py
+
+> 大白话：棋风画像算法：从多盘棋里提取你的习惯（进攻/稳健/爱占角等），按可信度慢慢融合，越下越准。
 
 ### extract_axes（对局记录→画像特征提取）【创新】
 - `backend/app/profile.py:38-75,200-366`
@@ -527,6 +812,8 @@
 - 备注：纯函数不改入参；`prev` 兼容 `{axis:{...}}` 与 `{axis: 值}` 两种形状（`_prev_records` 566-586）。
 
 ## agent.py
+
+> 大白话：围棋陪练主脑：把分析、情绪偏航、选点、定式讲解、复盘存档串成完整的一手流程。
 ### AzureAgent.begin_epoch / _turn_guard / _set_busy / _turn（回合代数与看门狗）【创新】
 - `backend/app/agent.py:657-790,1006-1030`
 - 每次新动作 `begin_epoch()` 自增 `_epoch`；`_turn_guard(coro, token)` 用 `asyncio.wait_for` 包住整回合（默认 `turn_timeout`），超时即 `_watchdog_fire` 推进代数并解锁 busy；所有写状态/发事件处先 `epoch_ok(token)`；`_set_busy` 成对加解锁；`_new_turn` 生成 turn_id 供 token/speech 配对。
@@ -565,6 +852,8 @@
 - 备注：各提示段在开关关闭时返回空串，提示词逐字符不变；`_pat_scale` 常量见 `PAT_BASE`。
 
 ## agent_graph.py
+
+> 大白话：流程总导演：用流程图决定每一步先查记忆、查日程、分析棋盘还是说话，再把结果送给界面。
 ### _chat_think_params / _chat_timeout_for_level / _chat_effective_level / _chat_demote / _llm_port_alive（聊天思考档与降档）【创新】
 - `backend/app/agent_graph.py:91-181`
 - 档位 0..3 → `(think_mode, no_think)`：0→(0,True)、1→(0,False)、2→(1,False)、3→(2,False)；超时 `{0:12s, 1:15s, 2:CHAT_HIGH_BUDGET_SEC(20s), 3:CHAT_HIGH_STRONG_SEC(24s)}`（替代旧 50/95 秒）；`_chat_effective_level` 只降不升：降档冷却期内或 `energy≤0.32` → 1；`_chat_demote` 写内存解禁时刻（不写 config）；`_llm_port_alive` 对 `127.0.0.1/localhost/::1` 做 `0.35s` TCP 探活，不可达直接返回可读提示，非本机地址返回 True。`_prepare/_speak` 超时即降档重答。
@@ -598,11 +887,15 @@
 
 # 第二部分 · 后端功能模块
 
+> **【大白话 · 第二部分】** 这一部分是"管家的日常工作手册"：前端发来的请求由谁接、话怎么说、语音怎么合成、日程怎么从一句话/一张图里抽出来并自动排好、桌游怎么玩、资料怎么扫描、棋谱怎么导出和复盘。可按"聊天、语音、日程、桌游、资料"这几个主题跳读。
+
 # 后端功能模块实现方法清单（backend/app）
 
 > 说明：每条按「方法名【创新|常】/ 文件:行号 / 核心逻辑 / 备注」记录；【创新】依据 `INNOVATION.md`、`README.md`/`TECHNICAL.md` 与代码内注释中的设计说明。所有路径相对仓库根 `AzureGo-Creative/`。
 
 ## main.py — 应用装配、生命周期、路由与会话编排
+
+> 大白话：后端总入口：把各项服务装配起来，开放网页接口，接收前端请求并分发给棋局、聊天、日程、桌游等模块。
 ### lifespan 装配与收口【常】
 - 文件：`backend/app/main.py:712-915`
 - 逻辑：`prompts.configure` 最先 → 依次构造 MemoryService / LifeStore / CrossAssistantService / TTS / JosekiProgress / ProfileStore / GameStore / AzureAgent / KnowledgeService；`autostart=False` 时不触真实库；`yield` 后取消 `llm_guard_task` / `reminder_task` / `chat_capture_tasks` / `cross_tasks`，保存生命状态、关库、关 TTS/httpx/KataGo。
@@ -681,6 +974,8 @@
 - 备注：配置只能收紧；防 cp936 控制台因 emoji 日志抛 `UnicodeEncodeError`。
 
 ## config.py — 配置加载、容错与多助手隔离
+
+> 大白话：配置读取与防呆：读 config.json、纠正不合理数值、支持环境变量密钥和三位助手各自隔离的数据。
 ### `AzureConfig.load` 路径发现与降级【常】
 - 文件：`backend/app/config.py:267-299`
 - 逻辑：构造默认值（不碰盘）→ 优先级 `AZURE_CONFIG` → `cwd/config.json` → `backend/config.json` → JSON 解析失败/非 dict 保留默认 → 最后无条件 `_apply_assistant(raw)`。
@@ -699,6 +994,8 @@
 - 备注：INNOVATION 第 6 条：防止 `p≥0.6` 时阶梯颠倒成恒偏航。
 
 ## llm_chain.py — LangChain 模型构造与推理段剥离
+
+> 大白话：调用大模型的连接器：组装请求发给本地或云端模型，并把流式文字和模型"思考过程"清理干净。
 ### `build_chat_model` / `merge_extra_body`【常】
 - 文件：`backend/app/llm_chain.py:59-95`
 - 逻辑：`llm_extra_body` 打底，`think_mode>0` 合入 `llm_think_extra_body`；`ChatOpenAI(model,base_url,api_key or "EMPTY", temperature=0.7, top_p=0.9, frequency_penalty=0.4, presence_penalty=0.2, timeout=默认120s, max_retries=0, http_client/http_async_client)`，扩展字段为空时不传 `extra_body`。
@@ -713,6 +1010,8 @@
 - 备注：保证标记不外发、最终 `message` 与 `content_text_of(整条)` 同构；未闭合开标签一类仅保证最终干净。
 
 ## llm.py — LLM 薄适配、预算与降级矩阵
+
+> 大白话：大模型调度员：控制一次生成能花多少字/多少时间，管理单槽位排队和失败时的降级方案。
 ### 情绪增量模型与 `_clamp_delta` / `_delta_of`【常】
 - 文件：`backend/app/llm.py:48-96`
 - 逻辑：`MoodDelta(dv,dc,da)` 三float不加 pydantic 边界；`_clamp_delta` 非有限归 0、夹 ±0.40（`DELTA_MAX`）；`_delta_of` 先 `EmotionModel.parse_delta` 解析 `[[mood:...]]`，失败再正则 `<parameter=dv>` 形态拼 `{dv,dc,da}`。
@@ -739,6 +1038,8 @@
 - 备注：INNOVATION 第 18 条/代码注释：v5.0.3 起弃用强制 tool_choice，避免单槽语法残留污染下一轮聊天。
 
 ## prompt_chains.py — 七阶段提示链
+
+> 大白话：提示词流水线：按不同阶段把"人设 + 规则 + 记忆 + 盘面"拼成模型能读懂的完整说明。
 ### 七阶段 `phase_chain` 与 `RunnableBranch`【常】
 - 文件：`backend/app/prompt_chains.py:23-75`
 - 逻辑：`PHASES` 七阶段；`_WITH_CONTEXT` 模板为 `system(persona+phase_note+len_note) + MessagesPlaceholder(history) + user(context)` 且 `partial(phase_note="")`；`_fallback_template(phase)` 把 `prompts.phase_note(phase)` 补进 system、裸 `prompt` 作 user；`_is_fallback` 判据 `context=="" and prompt!=""`；`phase_chain` 返回 `RunnableBranch`。
@@ -749,6 +1050,8 @@
 - 备注：`persona_extra`/`mood_reason` 空时与旧实现 golden 一致。
 
 ## prompts.py — 人设、阶段、铁律、记忆注入与定式提示
+
+> 大白话：人设与话术库：定义三位助手性格、不同场景的说法，以及记忆/时间/情绪/盘面怎么插进提示词。
 ### 三人设与 AI 自我认知/身份核对【常】
 - 文件：`backend/app/prompts.py:34-226`
 - 逻辑：`SYSTEM_PROMPT/BORDEAUX_SYSTEM_PROMPT/SNOWINK_SYSTEM_PROMPT` 各含「身份核对（先于一切）/身份底座 personality/当前用户是玩家/围棋陪练表现/reply_style/语气标记/输出长度/think_preference」；`ASSISTANT_PROMPTS` 按 id 选；`AI_PRESENCE_RULES` 三条共用底线在 `configure` 时追加到内置人设之后，但用户 `prompt_system` 覆盖仍完全优先。
@@ -835,6 +1138,8 @@
 - 备注：INNOVATION 第 3 条「定式识别与教学门控」的提示词侧；`owner` 为空时逐字符不变。
 
 ## speech_text.py — 语音文本清洗与分块纯函数
+
+> 大白话：语音稿清洗：去掉符号和 Markdown、切成适合朗读的短句，让语音更自然。
 ### 符号与标记清洗 `clean_for_speech` / `SYMBOL_RE` / `_MARKER_RE` / `_SINGLE_MOOD_RE`【常】
 - 文件：`backend/app/speech_text.py:20-94, 97-122`
 - 逻辑：去 `**/📊/📋` → 按 Unicode 区间删 emoji/箭头/变体选择符/半角片假名/中点/不可见空格/希腊字母 → 删 `[[...]]` 整段 → 单 `[`/`]`、`【`/`】` 换逗号、`()/（）` 删空括号 → 合并空行与双空格 → 超 `MAX_CHARS=300` 截断加「…」；`strip_markers` 额外删单括号 `[mood:...]` 与 `<tool_call>` 残形；`strip_non_tone_markers` 用 `_keep_tone` 保留 `[[tone:]]` 其余删。
@@ -849,6 +1154,8 @@
 - 备注：`tts.py` 以 100/160 字调用；空块由调用方跳过。
 
 ## tts.py — 本地/云端 TTS 编排与缓存
+
+> 大白话：语音合成总管：按配置调用本地或云端语音服务、缓存音频，失败时逐级兜底。
 ### 模式归一与端点顺序 `_mode` / `_endpoints` / `enabled`【常】
 - 文件：`backend/app/tts.py:74-134, 160-175`
 - 逻辑：`_mode` 归一 `system/local/openai/aliyun`，未知回落 `openai`；`_endpoints`：`system/aliyun` 空；`local` 只给本地端点；`openai` 按「本地（若有→云端，同地址去重）」；本地字段留空沿用云端 model/voice/api_key；`timeout_sec<=0` 退回 30 秒；`enabled` 要求 `tts_enabled`，`system/local` 即使地址缺失也算启用（失败降级系统语音）。
@@ -871,6 +1178,8 @@
 - 备注：先插再淘汰清空缓存的实现。
 
 ## tts_aliyun.py — 阿里云 WebSocket 实时语音合成
+
+> 大白话：阿里云语音通道：通过 WebSocket 对接阿里云实时语音合成服务。
 ### `AliyunTTSClient._synthesize` 单任务整段合成【常】
 - 文件：`backend/app/tts_aliyun.py:220-259`
 - 逻辑：把分块直接 `"".join(chunks).strip()`（服务端自己按句切，避免听感碎）；缺 api_key/voice 各 `_warn_once` 一次后返 `None`；`_task_gate` 串行下最多 2 次尝试；`_TaskFailed`（参数/音色/鉴权）直接返 `None` 不重试；超时/断线 `_drop()` 丢连接，超时不重试；成功且 `format=="pcm"` 时 `_pcm_to_wav(blob,sample_rate)` 补头。
@@ -885,6 +1194,8 @@
 - 备注：接口固定 `wss://convai-platform.aliyuncs.com/api-ws/v1/inference`；`_pcm_to_wav` 写标准 44 字节头。
 
 ## schedule.py — 资料/文本→日程提取、规则补抽与归一
+
+> 大白话：日程解析器：从课表图片、文字或自然语言里抽出"什么时间做什么事"并统一时间格式。
 ### 扫描文本拼接 `scan_text` 与 LLM 提取 `extract_items` / `_json_array`【常】
 - 文件：`backend/app/schedule.py:76-176`
 - 逻辑：`scan_text` 跳过带 `table` 的图片课表（已由 OCR 坐标还原），把每文件 `text/ocr/vlm` 加中文标签拼接，超 `MAX_SOURCE_TEXT=9000` 截断；`extract_items` 以「日程/课表整理器」提示词要求只提取明确日期/时间/课程/约定，课程按星期+节次+课程名+教师+地点输出、连续两节写 `period="1-2"`、相对日期写 `relative_date`、分组只写备注、过去日期不输出，输出 JSON 数组；`_json_array` 去代码围栏、截取 `[...]` 或 dict 内的 items/schedule/events/data/courses。
@@ -927,6 +1238,8 @@
 - 备注：写长期记忆 `kind=schedule` 的稳定字段，脏值兜底。
 
 ## schedule_chat.py — 聊天→日程抽取与取消
+
+> 大白话：聊着天顺手排日程：识别"明天下午提醒我……"并在聊天中记住或取消。
 ### 规则闸门 `looks_schedulable` 与线索正则【创新】
 - 文件：`backend/app/schedule_chat.py:33-84`
 - 逻辑：`_TIME_CUE`（今天/明天/周X/下周/M月D日/HH:MM/N点/N小时）、`_TASK_CUE`（提醒/安排/截止/作业/考试/面试/开会/约/取件/卖/进货…）、`_REFINE_CUE`（就是/叫/改成/参加/课/活动…）；命中时间或事项线索即放行；否则有可细化候选且句长 ≤24 且命中细化线索才放行，否则零 LLM。
@@ -949,6 +1262,8 @@
 - 备注：模板零 LLM；`_friendly_when` 把 YYYY-MM-DD 改「M月D日」。
 
 ## schedule_facts.py — 自然语言时间→事实核对
+
+> 大白话：时间事实核对：把"后天/下周"换算成具体日期，检查日程里有没有说错时间。
 ### `time_ref` 中文时间窗解析【创新】
 - 文件：`backend/app/schedule_facts.py:22-217`
 - 逻辑：`_DATE_RE` M月D日（早于今天 1 天以上按明年）；今天/明天/后天/大后天；`_WEEK_RE` 下周/本周/周X/星期X（下周 +7）；无日期返回 `None`（不把「晚上」认成今天）；`period` 由早/中午/下午/晚上正则；钟点先 `_HOUR_RE` 再 `_CN_HOUR_RE`（「一点」无半/分且前字为快慢早晚等程度词时不算时刻）；有钟点取 `[hour,hour+1)`，否则按时段给窗口（早 5-12、中 11-14、下 12-18、晚 17-24、全天 0-24）；返回 `{start,end,label,day,period,hour}`。
@@ -963,6 +1278,8 @@
 - 备注：INNOVATION 第 15 条；避免「明天没事」与真实日程矛盾。
 
 ## schedule_learning.py — 行为学习（EWMA/变更点/偏好/复盘）
+
+> 大白话：日程学习：统计你实际用了多久、什么时候容易拖延，据此修正以后的任务时长和安排。
 ### 任务分型与先验 `infer_task_type` / `category_prior` / `default_entry` / `normalize_entry`【常】
 - 文件：`backend/app/schedule_learning.py:23-128`
 - 逻辑：`kind=course` 恒 course；否则按 `_KEYWORDS` 顺序（meeting→exercise→chore→social→study→work）关键词命中，否则 general；`CATEGORY_PRIOR` 给初始均值（study 60/work 90/meeting 45/…/general 60），`CATEGORY_VAR=30²`，`default_entry` 生成 `dur_mean/dur_var/samples/dev_streak/done_count/defer_count/change_point_ts/updated_ts`；`normalize_entry` 脏值兜底（均值≥5、方差≥1、计数≥0）。
@@ -981,6 +1298,8 @@
 - 备注：模板总结零额外 LLM。
 
 ## auto_plan.py — 动态排程（分级、JS 收缩、机会约束、best-fit）
+
+> 大白话：自动排程器：按截止时间、优先级和精力，把待办任务智能地排进空闲时间并预留缓冲。
 ### 刚性分级 `classify_item` / `decorate_items`【创新】
 - 文件：`backend/app/auto_plan.py:128-191`
 - 逻辑：依次判定：归档/已完成/取消 → `closed`；`owner=azure` 且有 `plan_group` 的复习计划 → `locked`（不被移动、只能整组取消）；`kind=course` 或带 `period` → `fixed`；非 auto、有 start、非 date_only → 未结束则 `committed`，已结束且带 weekday 视作历史 `closed`；auto 且在 `lock_sec` 内未结束 → `locked`；date_only 或有 deadline → `deadline`；auto → `tentative`；其余 `flexible`；`decorate_items` 返回副本补 `grade/grade_label`。
@@ -1015,6 +1334,8 @@
 - 备注：main 的提醒循环每 5 分钟调用，指纹+冷却防抖。
 
 ## exam_plan.py — 考试复习规划
+
+> 大白话：考试复习计划：把复习拆成几次小任务排进日历，并在考试前留出余量。
 ### 识别与范围解析 `is_exam` / `exam_ts` / `plan_group` / `scope_text` / `scope_parts`【常】
 - 文件：`backend/app/exam_plan.py:23-88`
 - 逻辑：`EXAM_RE` 匹配标题/备注（考试/测验/期末/期中/结业/补考/考核/exam/quiz），排除 `kind=course` 或带 `period`；`exam_ts` 优先 `deadline_ts` 再 `start_ts`；`plan_group` 稳定为 `exam:<id>`（无 id 用 `exam:<ts>`）；`scope_text` 用 `SCOPE_RE` 从备注抽「范围：…」；`scope_parts` 按顿号/逗号/分号/斜杠/换行切，保留 2~24 字片段，≥2 个才返回（最多 8）。
@@ -1033,6 +1354,8 @@
 - 备注：失败只打日志返回空，不拖累聊天/扫描。
 
 ## schedule_export.py — 共享网页导出与留言板
+
+> 大白话：共享网页数据出口：把日程和留言写成网页能读的文件，供日程网页展示。
 ### 日程清理与导出 `_clean_item` / `publish_schedule`【常】
 - 文件：`backend/app/schedule_export.py:67-113`
 - 逻辑：`_clean_item` 白名单字段（id/title/date/weekday/period/start_time/end_time/location/teacher/notes[:240]/status/kind/start_ts/editor/editor_name/assistants）；`publish_schedule` 写 `{updated_ts,updated,assistant,count,items}` 到 `site/schedule.json`，UTF-8 不转义两空格缩进；目录创建/写入失败只日志返回 False。
@@ -1043,6 +1366,8 @@
 - 备注：只写两个白名单文件；重复重排/重试不刷屏。
 
 ## boardgame.py — 桌游《深海科考》决策与群聊
+
+> 大白话：桌游《深海科考》的规则裁判与 AI：判定阵营胜负、给桌面游戏出题、组织三位助手讨论并写入记忆。
 ### 情绪→决策映射 `mood_intensity` / `mood_advice` / `mood_delay`【创新】
 - 文件：`backend/app/boardgame.py:87-120`
 - 逻辑：`mood_intensity=(|v-.5|+|c-.5|+|a-.5|)/1.5`；`mood_advice` 按 c≥.62 探索/≤.32 保守、v≤.38 保守/≥.68 主动、a≥.68 多步/≤.32 简洁生成建议句；`mood_delay = clamp(0.9+(1-c)*0.7+(1-a)*0.5 - [v≤.32]0.2, 0.65, 2.2)`。
@@ -1069,6 +1394,8 @@
 - 备注：INNOVATION 第 19 条：局末独立情景记忆、不进聊天流水；情绪只小步推进失败静默。
 
 ## chat_desire.py — 四层语言欲望（规则路由）
+
+> 大白话：聊天欲望路由：按当前情境判断她有多想主动开口、说多长、往什么方向聊。
 ### 关键词与重合 `_keywords` / `_overlap`【常】
 - 文件：`backend/app/chat_desire.py:31-76`
 - 逻辑：中文按 `[\u4e00-\u9fff]` 连续段切二元组并去 `_STOP_GRAMS`、英文取 ≥3 字母词，最多 20 个；`_overlap = |A∩B|/min(|A|,|B|)`；`_user_texts` 取最近 8 条 user，`_assistant_questions` 统计最近 6 条 assistant 以问号/吗呢结尾条数。
@@ -1083,6 +1410,8 @@
 - 备注：异常返回空串即提示词不变。
 
 ## status_card.py — 助手公开标签
+
+> 大白话：助手公开名片：给三位助手准备展示给用户的身份与性格小标签。
 ### 路径与清洗 `shared_dir` / `_clean_text` / `_highlight_text`【常】
 - 文件：`backend/app/status_card.py:53-115`
 - 逻辑：`shared_dir` 把任意 memory.db 路径归一到 `data/public`；`_clean_text` 压一行去三种 tone 标记，<8 字返回空，截 60 字；`_highlight_text` 把 episode 摘要按 `；` 拆玩家/助手侧，去角色前缀，`usable` 要求 ≥8 字、不命中 `_META_RE`（身份题/寒暄/评价/提问）与 `_GENERIC_RE`、非问句；玩家侧可用返回「最近记着：X」，其次助手侧「最近在想：X」。
@@ -1097,6 +1426,8 @@
 - 备注：INNOVATION 第 13 条「公开标签与可信边界」。
 
 ## cross_assistant.py — 另一位助手的只读近况
+
+> 大白话：跨助手近况：让一位助手适度知道另一位最近在做什么，但不越权读取私密内容。
 ### 只读连接与元数据读取 `other_id` / `data_dir` / `_ro_connect` / `_read_persona` / `_read_games` / `_read_life` / `read_observation`【创新】
 - 文件：`backend/app/cross_assistant.py:32-70, 102-257`
 - 逻辑：`OTHER_IDS={azure:bordeaux,bordeaux:azure,snowink:azure}`；`_ro_connect` 以 `file:<path>?mode=ro` URI 只读打开（路径 `quote` 转义，超时 2s）；`_read_persona` 只 SELECT `persona(key,value,updated_ts)`；`_read_games` 只做 `COUNT/SUM(move_count)/MAX(ts)` 与最新一行；`_read_life` 只读 `life_state.state` 取创建/更新/互动时间与 mood(v,c,a 钳 0~1)、`life_events GROUP BY kind` 计数；`read_observation` 合并并判「有增长」（局数/互动/文件/创建时间/情绪任一项非空）否则返回 `{}`。
@@ -1111,6 +1442,8 @@
 - 备注：INNOVATION 第 17 条；失败只日志返回 None。
 
 ## file_service.py — 资料箱与扫描器/VLM 进程编排
+
+> 大白话：资料箱管家：扫描你放进指定文件夹的图片和文档，调度 OCR/VLM 提取信息，供日程或记忆使用。
 ### 资料箱与扫描器定位 `inbox_dir` / `list_files` / `_find_scanner`【常】
 - 文件：`backend/app/file_service.py:37-107`
 - 逻辑：`inbox_dir` 取 `assistant_inbox` 否则 `<repo>/assistant_files/inbox`；`list_files` 自动建目录、按 mtime 倒序列出 `SUPPORTED_EXTS`（图片/PDF/Office/文本/配置等）且跳过 `.` 开头与非常规文件；`_find_scanner` 按 `peek/` → `D:/CompassistantGo/peek` 找 `azure_files.py`，再按 `.venv/Scripts/pythonw.exe→python.exe`（含仓库同级 `peek/.venv`）选解释器，找不到返回三个空串。
@@ -1125,6 +1458,8 @@
 - 备注：主流程只做进程编排与结果读取。
 
 ## sgf.py — SGF 导入导出
+
+> 大白话：棋谱文件读写：导入/导出标准的 .sgf 围棋棋谱。
 ### 导出 `_escape` / `_notes_of` / `to_sgf` / `_to_sgf_point`【常】
 - 文件：`backend/app/sgf.py:30-132`
 - 逻辑：`_escape` 反斜杠加倍、`]` 转义；`_to_sgf_point` 将 GTP 经 `coords.gtp_to_xy` 转 `chr(97+x)+chr(97+y)`，pass/非法返空；`_notes_of` 把 `notes` 按 `move_no` 聚合为 `你：…`/`白方名：…`；`to_sgf` 输出 `(;GM[1]FF[4]CA[UTF-8]AP[AzureGo:3.12.0]SZ[19]KM[7.5]DT[..]PB[]PW[]RE[])`，可选 `GC[summary]`，逐手 `;B[xx]`/`;W[xx]`（虚着空）并附 `C[点评]`。
@@ -1135,6 +1470,8 @@
 - 备注：INNOVATION 第 4 条「棋谱进 SQLite、只读复盘」；只认主变化、坏棋谱绝不入库。
 
 ## full_review.py — 全盘分段复盘
+
+> 大白话：全盘分段复盘：整盘棋太长时切成几段分别点评，再汇总成完整报告。
 ### 分段规划 `plan_segments`【创新】
 - 文件：`backend/app/full_review.py:30-47`
 - 逻辑：`count=max(1,min(8,ceil(n/12)))` 再 `max(count, ceil(n/48))`；`divmod(n,count)` 均分，前 `extra` 段 +1 手，输出 `[[start,end),...]`；n≤0 返回空。
@@ -1152,6 +1489,8 @@
 
 # 第三部分 · 前端（Godot）与服务层
 
+> **【大白话 · 第三部分】** 这一部分是"用户看得见摸得着的外壳 + 技术工人"：桌宠窗口和棋盘界面怎么画、声音怎么播、桌游页面怎么交互、屏幕怎么被"看"、服务怎么被启动。不懂技术的读者可把它当成"遥控器、显示器、眼睛和电工"的说明书。
+
 # 全项目实现方法清单 · 前端（Godot/GDScript）与服务层（Python/网页/编排）
 
 > 来源：逐文件阅读 `game/scripts/**`、`peek/*.py`、`tools/*`、`katago_service/*.py`、`site/index.html`、`dev_local.ps1`，并与 `INNOVATION.md`、`docs/PROJECT_MAP.md` 对照。
@@ -1159,6 +1498,8 @@
 > 行号以当前仓库为准，形如 `文件:起始行`。
 
 ## game/scripts/app —— 启动器与桌宠外壳
+
+> 大白话：启动画面、助手选择页、桌面宠物窗口和右键菜单：负责把用户带进游戏，并调度聊天、待机与窥屏。
 
 ### Launcher._play_launch / _kick_services【创新】
 - 文件：`game/scripts/app/Launcher.gd:69`（动效） / `Launcher.gd:113`（服务）
@@ -1222,6 +1563,8 @@
 
 ## game/scripts/core 与 net —— 配置、坐标、棋谱、网络
 
+> 大白话：基础工具箱：读取配置、坐标和棋谱的小工具、与后端收发消息以及消息排队。
+
 ### AzureConfig.load_config / effective_backend_url / tts_route_label【创新】
 - 文件：`game/scripts/core/AzureConfig.gd:171` / `:331` / `:417`
 - 逻辑：统一从 `user://azure_config.json` 读取并按端口归属拆分到 `assistants` 分节；`effective_backend_url` 让 8000→8001/8002 映射（主后端兼任 8001/8002 时自动改写，见 `_replace_url_port`（`:395`））；`tts_route_label` 给出 TTS 走远端/本地/系统的可读标签；`_apply_assistant`（`:290`）切换当前档案并广播。
@@ -1274,6 +1617,8 @@
 
 ## game/scripts/services —— 语音与音效
 
+> 大白话：声音输出层：播放语音、让气泡文字和声音配对、播放落子/提子等音效。
+
 ### SpeechPairing.register / accept_speech / arm / should_wait_voice【创新】
 - 文件：`game/scripts/services/SpeechPairing.gd:76` / `:104` / `:130` / `:147`
 - 逻辑：文本到达时 `register` 建条目并记录显示时刻；`accept_speech` 把后端音频 id 配对到条目；`arm` 在收到「语音即将到来」信号后置等待态，`should_wait_voice` 在 `VOICE_WAIT_MS`（约 900ms）窗口内为真，让文字暂缓显示等同句语音，超时则纯文本放行。
@@ -1310,6 +1655,8 @@
 - 备注：落子声由 `Main._play_move_sfx` 按提子数选音效。
 
 ## game/scripts/ui —— 主界面与视觉组件
+
+> 大白话：主界面与视觉：棋盘、聊天栏、复盘报告、定式讲解卡、主题皮肤、虚拟形象和转场动画。
 
 ### Main._ready / _boot_common / _boot_pet / _boot_game / should_start_in_pet_mode【常】
 - 文件：`game/scripts/ui/Main.gd:310` / `:321` / `:340` / `:351` / `:403`
@@ -1448,6 +1795,8 @@
 
 ## game/scripts/minigame —— 桌游小游戏
 
+> 大白话：桌游《深海科考》的界面与交互：棋盘格子、点击操作、桌游内对话展示。
+
 ### board_game_brain.state_summary / table_summary / candidates / _add_inside / _add_outside / apply / recommended【常】
 - 文件：`game/scripts/minigame/board_game_brain.gd:75` / `:116` / `:150` / `:169` / `:280` / `:315` / `:350`
 - 逻辑：本地参考层把局面转成文字摘要（自身状态、各回合行动、公开日志）；`candidates` 先收集回合内可行行动（`_add_inside` 场上/任务，`_add_outside` 舱外移动与返航），按行动类型与阵营偏好打分排序并返回权重；`apply` 把选定行动落到 `GameState` 并断言合法；`recommended` 与 `candidates_text`（`:358`）给模型提示提供候选文本。
@@ -1525,6 +1874,8 @@
 
 ## peek/ —— 桌宠窥屏与资料扫描
 
+> 大白话：项目的"眼睛"：截取屏幕、识别屏幕文字、理解画面内容；也负责扫描资料文件夹里的图片。
+
 ### azure_peek.foreground_window / find_behind_window【常】
 - 文件：`peek/azure_peek.py`（对应函数）
 - 逻辑：用 Win32 `GetForegroundWindow`/`GetWindowText` 取前台窗口标题与进程名；`--peek-behind` 模式下 `find_behind_window` 忽略桌宠自身与白名单窗口，找桌宠后面那一层真实窗口；隐蔽模式下调整窗口透明度抓图。
@@ -1551,6 +1902,8 @@
 - 备注：INNOVATION「资料扫描」明确此双通道策略；解析失败单文件跳过不影响整批。
 
 ## tools/ 与 katago_service/ —— 后端工具与服务化
+
+> 大白话：外围工具：本地大模型启动器、定式提取、网页发布代理，以及独立运行的 KataGo 服务。
 
 ### start_vlm_server.main（锁、健康检查、参数组装）【常】
 - 文件：`peek/start_vlm_server.py` 主函数
@@ -1588,6 +1941,8 @@
 - 备注：异步 `id → Future` 映射保证多请求不串包，是状态机 `ready` 判定的基础。
 
 ## site/ 与 dev_local.ps1 —— 共享网页与服务编排
+
+> 大白话：共享日程网页，以及本地版一键启动脚本（把本地大模型、语音、KataGo 和后端都拉起来）。
 
 ### site/index.html：日程分组排序、留言合并与本地缓存【创新】
 - 文件：`site/index.html`（`<script>` 段约 `:244` 起）
